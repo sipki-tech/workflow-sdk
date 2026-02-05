@@ -1,0 +1,598 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "api/workflow/v1/knowledge.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "KnowledgeBaseAPI"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/workflow/api/v1/kb": {
+      "get": {
+        "summary": "ListKnowledgeBases возвращает список баз знаний пользователя.",
+        "description": "Пример запроса:\n  GET /workflow/api/v1/kb?limit=10\u0026offset=0\n\nПример ответа:\n  {\n    \"knowledge_bases\": [...],\n    \"total\": 5\n  }",
+        "operationId": "KnowledgeBaseAPI_ListKnowledgeBases",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1ListKnowledgeBasesResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "limit",
+            "description": "Максимальное количество результатов.\nПо умолчанию: 20, максимум: 100.",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "offset",
+            "description": "Смещение для пагинации.",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          }
+        ],
+        "tags": [
+          "KnowledgeBaseAPI"
+        ]
+      },
+      "post": {
+        "summary": "CreateKnowledgeBase создаёт новую базу знаний.",
+        "description": "При создании задаётся embedding провайдер и модель.\nDimension определяется автоматически на основе модели.\n\nПример запроса:\n  POST /workflow/api/v1/kb\n  {\n    \"name\": \"Product Documentation\",\n    \"description\": \"Technical docs for our products\",\n    \"embedding_provider\": \"openai\",\n    \"embedding_model\": \"text-embedding-3-small\"\n  }\n\nПример ответа:\n  {\n    \"id\": \"kb-abc-123\",\n    \"name\": \"Product Documentation\",\n    \"embedding_dimension\": 1536,\n    ...\n  }",
+        "operationId": "KnowledgeBaseAPI_CreateKnowledgeBase",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1KnowledgeBase"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "description": "CreateKnowledgeBaseRequest — запрос на создание базы знаний.\n\nПример:\n```json\n{\n  \"name\": \"Product Docs\",\n  \"description\": \"Documentation for our SaaS product\",\n  \"embedding_provider\": \"openai\",\n  \"embedding_model\": \"text-embedding-3-small\"\n}\n```",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/v1CreateKnowledgeBaseRequest"
+            }
+          }
+        ],
+        "tags": [
+          "KnowledgeBaseAPI"
+        ]
+      }
+    },
+    "/workflow/api/v1/kb/{id}": {
+      "get": {
+        "summary": "GetKnowledgeBase возвращает базу знаний по ID.",
+        "description": "Пример запроса:\n  GET /workflow/api/v1/kb/kb-abc-123\n\nПример ответа:\n  {\n    \"id\": \"kb-abc-123\",\n    \"name\": \"Product Documentation\",\n    \"description\": \"Technical docs for our products\",\n    \"embedding_provider\": \"openai\",\n    \"embedding_model\": \"text-embedding-3-small\",\n    \"embedding_dimension\": 1536,\n    \"created_at\": \"2024-01-15T10:30:00Z\",\n    \"updated_at\": \"2024-01-15T11:45:00Z\",\n    \"owner_id\": \"user-1\"\n  }",
+        "operationId": "KnowledgeBaseAPI_GetKnowledgeBase",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1KnowledgeBase"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "description": "ID базы знаний.",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "KnowledgeBaseAPI"
+        ]
+      },
+      "delete": {
+        "summary": "DeleteKnowledgeBase удаляет базу знаний и все связанные данные.",
+        "description": "Удаляются каскадно:\n• Все секции\n• Все чанки и их embeddings\n\nПример запроса:\n  DELETE /workflow/api/v1/kb/kb-abc-123\n\nПример ответа:\n  {\"success\": true}",
+        "operationId": "KnowledgeBaseAPI_DeleteKnowledgeBase",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1DeleteKnowledgeBaseResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "description": "ID базы знаний для удаления.",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "KnowledgeBaseAPI"
+        ]
+      }
+    },
+    "/workflow/api/v1/kb/{knowledgeBaseId}/chunks": {
+      "post": {
+        "summary": "AddChunks добавляет текстовые чанки в базу знаний.",
+        "description": "Для каждого текста автоматически генерируется embedding.\nAPI ключ для embedding провайдера должен быть предоставлен в headers\nили настроен на сервере.\n\nПример запроса:\n  POST /workflow/api/v1/kb/kb-abc-123/chunks\n  {\n    \"texts\": [\n      \"First chunk of documentation...\",\n      \"Second chunk about features...\"\n    ],\n    \"metadata\": {\n      \"source\": \"docs\",\n      \"category\": \"features\"\n    }\n  }\n\nПример ответа:\n  {\"chunks_added\": 2}",
+        "operationId": "KnowledgeBaseAPI_AddChunks",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1AddChunksResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "knowledgeBaseId",
+            "description": "ID базы знаний.",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/KnowledgeBaseAPIAddChunksBody"
+            }
+          }
+        ],
+        "tags": [
+          "KnowledgeBaseAPI"
+        ]
+      }
+    },
+    "/workflow/api/v1/kb/{knowledgeBaseId}/process": {
+      "post": {
+        "summary": "ProcessDocument обрабатывает файл из хранилища в базу знаний.",
+        "description": "Поддерживаемые форматы: PDF, TXT, MD, HTML.\n\nПроцесс:\n1. Загрузка файла из MinIO по file_id\n2. Парсинг документа (извлечение текста)\n3. Разбиение на чанки (chunking)\n4. Генерация embeddings для каждого чанка\n5. Сохранение в базу знаний\n\nПример запроса:\n  POST /workflow/api/v1/kb/kb-abc-123/process\n  {\n    \"file_id\": \"file-xyz-789\",\n    \"chunking_config\": {\n      \"chunk_size\": 1000,\n      \"chunk_overlap\": 200\n    },\n    \"metadata\": {\n      \"document_type\": \"manual\",\n      \"version\": \"2.0\"\n    }\n  }\n\nПример ответа:\n  {\n    \"chunks_added\": 42,\n    \"total_characters\": 85000,\n    \"filename\": \"product-manual.pdf\",\n    \"document_id\": \"doc-abc-123\"\n  }",
+        "operationId": "KnowledgeBaseAPI_ProcessDocument",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1ProcessDocumentResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "knowledgeBaseId",
+            "description": "ID базы знаний для добавления чанков.",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/KnowledgeBaseAPIProcessDocumentBody"
+            }
+          }
+        ],
+        "tags": [
+          "KnowledgeBaseAPI"
+        ]
+      }
+    },
+    "/workflow/api/v1/kb/{knowledgeBaseId}/search": {
+      "post": {
+        "summary": "Search выполняет семантический поиск по базе знаний.",
+        "description": "Поддерживаемые режимы:\n• VECTOR — семантический поиск по embeddings\n• KEYWORD — полнотекстовый поиск (планируется)\n• HYBRID — комбинация vector + keyword (планируется)\n\nПример запроса:\n  POST /workflow/api/v1/kb/kb-abc-123/search\n  {\n    \"query\": \"How to configure authentication?\",\n    \"mode\": \"SEARCH_MODE_VECTOR\",\n    \"similarity_threshold\": 0.7,\n    \"top_k\": 5,\n    \"filters\": {\n      \"category\": \"security\"\n    }\n  }\n\nПример ответа:\n  {\n    \"results\": [\n      {\n        \"chunk_id\": \"chunk-1\",\n        \"content\": \"Authentication can be configured...\",\n        \"score\": 0.92,\n        \"metadata\": {\"category\": \"security\", \"source\": \"docs\"}\n      },\n      ...\n    ]\n  }",
+        "operationId": "KnowledgeBaseAPI_Search",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1SearchResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "knowledgeBaseId",
+            "description": "ID базы знаний для поиска.",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/KnowledgeBaseAPISearchBody"
+            }
+          }
+        ],
+        "tags": [
+          "KnowledgeBaseAPI"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "KnowledgeBaseAPIAddChunksBody": {
+      "type": "object",
+      "properties": {
+        "texts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Тексты для добавления.\nДля каждого текста будет сгенерирован embedding.\nРекомендуемый размер: 500-1500 символов на чанк."
+        },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Общая metadata для всех чанков.\nИспользуется для фильтрации при поиске.\nТипичные ключи: \"source\", \"category\", \"document_id\", \"client_id\""
+        },
+        "embeddingApiKey": {
+          "type": "string",
+          "description": "API ключ для embedding провайдера (BYOK).\nОбязателен для OpenRouter/OpenAI если не настроен на сервере."
+        }
+      },
+      "description": "AddChunksRequest — запрос на добавление текстовых чанков.\n\nПример:\n```json\n{\n  \"knowledge_base_id\": \"kb-abc-123\",\n  \"texts\": [\n    \"First paragraph about product features...\",\n    \"Second paragraph about pricing...\"\n  ],\n  \"metadata\": {\n    \"source\": \"website\",\n    \"category\": \"marketing\"\n  }\n}\n```"
+    },
+    "KnowledgeBaseAPIProcessDocumentBody": {
+      "type": "object",
+      "properties": {
+        "fileId": {
+          "type": "string",
+          "description": "ID файла в MinIO хранилище.\nФайл должен быть загружен через endpoint загрузки файлов."
+        },
+        "chunkingConfig": {
+          "$ref": "#/definitions/v1ChunkingConfig",
+          "description": "Настройки разбиения на чанки (опционально).\nЕсли не указано — используются дефолты."
+        },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Дополнительная metadata для всех чанков из документа.\nАвтоматически добавляется: \"document_id\", \"filename\", \"file_type\""
+        },
+        "embeddingApiKey": {
+          "type": "string",
+          "description": "API ключ для embedding провайдера (BYOK).\nОбязателен для OpenRouter/OpenAI если не настроен на сервере."
+        }
+      },
+      "description": "ProcessDocumentRequest — запрос на обработку документа.\n\nДокумент должен быть предварительно загружен через POST /user/api/v1/file.\n\nПример:\n```json\n{\n  \"knowledge_base_id\": \"kb-abc-123\",\n  \"file_id\": \"file-xyz-789\",\n  \"chunking_config\": {\n    \"chunk_size\": 1000,\n    \"chunk_overlap\": 200\n  },\n  \"metadata\": {\n    \"document_type\": \"manual\",\n    \"version\": \"2.0\"\n  }\n}\n```"
+    },
+    "KnowledgeBaseAPISearchBody": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Поисковый запрос.\nДля него генерируется embedding и сравнивается с чанками."
+        },
+        "mode": {
+          "$ref": "#/definitions/v1SearchMode",
+          "title": "Режим поиска.\nПо умолчанию: SEARCH_MODE_VECTOR"
+        },
+        "similarityThreshold": {
+          "type": "number",
+          "format": "float",
+          "description": "Минимальный порог similarity score (0.0 - 1.0).\nРезультаты с score ниже порога отфильтровываются.\nПо умолчанию: 0.0 (все результаты)\nРекомендуется: 0.7 для качественных результатов."
+        },
+        "topK": {
+          "type": "integer",
+          "format": "int32",
+          "title": "Количество результатов для возврата.\nПо умолчанию: 5"
+        },
+        "filters": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Фильтры по metadata.\nВсе указанные фильтры применяются через AND.\nПример: {\"category\": \"docs\", \"client_id\": \"123\"}"
+        },
+        "embeddingApiKey": {
+          "type": "string",
+          "description": "API ключ для embedding провайдера (BYOK).\nИспользуется для генерации embedding запроса."
+        }
+      },
+      "description": "SearchRequest — запрос на поиск по базе знаний.\n\nПример семантического поиска:\n```json\n{\n  \"knowledge_base_id\": \"kb-abc-123\",\n  \"query\": \"How to configure two-factor authentication?\",\n  \"mode\": \"SEARCH_MODE_VECTOR\",\n  \"similarity_threshold\": 0.7,\n  \"top_k\": 5\n}\n```\n\nПример с фильтрами:\n```json\n{\n  \"knowledge_base_id\": \"kb-abc-123\",\n  \"query\": \"pricing information\",\n  \"mode\": \"SEARCH_MODE_HYBRID\",\n  \"top_k\": 3,\n  \"filters\": {\n    \"category\": \"sales\",\n    \"client_id\": \"client-456\"\n  }\n}\n```"
+    },
+    "protobufAny": {
+      "type": "object",
+      "properties": {
+        "@type": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": {}
+    },
+    "rpcStatus": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/protobufAny"
+          }
+        }
+      }
+    },
+    "v1AddChunksResponse": {
+      "type": "object",
+      "properties": {
+        "chunksAdded": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Количество успешно добавленных чанков."
+        }
+      },
+      "description": "AddChunksResponse — ответ на добавление чанков."
+    },
+    "v1ChunkingConfig": {
+      "type": "object",
+      "properties": {
+        "chunkSize": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Целевой размер чанка в символах.\nПо умолчанию: 1000\nРекомендуется: 500-1500 в зависимости от контента."
+        },
+        "chunkOverlap": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Перекрытие между чанками в символах.\nПо умолчанию: 200\nРекомендуется: 10-20% от chunk_size."
+        }
+      },
+      "description": "ChunkingConfig — настройки алгоритма chunking.\n\nChunking разбивает документ на семантически осмысленные фрагменты.\nOverlap обеспечивает сохранение контекста между чанками."
+    },
+    "v1CreateKnowledgeBaseRequest": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Название базы знаний.\nОбязательное поле."
+        },
+        "namespace": {
+          "type": "string",
+          "description": "Namespace (slug) для API и workflows.\nУникальный в рамках пользователя. Допустимые символы: a-z, 0-9, -.\nЕсли не указан — генерируется из name автоматически."
+        },
+        "description": {
+          "type": "string",
+          "description": "Описание базы знаний (опционально)."
+        },
+        "embeddingProvider": {
+          "type": "string",
+          "description": "Провайдер embedding.\nОбязательное поле: \"openai\", \"openrouter\", \"ollama\"."
+        },
+        "embeddingModel": {
+          "type": "string",
+          "title": "Модель embedding.\nОбязательное поле.\nOpenAI: \"text-embedding-3-small\", \"text-embedding-3-large\", \"text-embedding-ada-002\"\nOllama: \"nomic-embed-text\", \"mxbai-embed-large\""
+        }
+      },
+      "description": "CreateKnowledgeBaseRequest — запрос на создание базы знаний.\n\nПример:\n```json\n{\n  \"name\": \"Product Docs\",\n  \"description\": \"Documentation for our SaaS product\",\n  \"embedding_provider\": \"openai\",\n  \"embedding_model\": \"text-embedding-3-small\"\n}\n```"
+    },
+    "v1DeleteKnowledgeBaseResponse": {
+      "type": "object",
+      "properties": {
+        "success": {
+          "type": "boolean",
+          "description": "Флаг успешного удаления."
+        }
+      },
+      "description": "DeleteKnowledgeBaseResponse — ответ на удаление базы знаний."
+    },
+    "v1KnowledgeBase": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Уникальный идентификатор базы знаний (UUID)."
+        },
+        "name": {
+          "type": "string",
+          "description": "Название базы знаний.\nДолжно быть уникальным в рамках owner_id."
+        },
+        "description": {
+          "type": "string",
+          "description": "Описание базы знаний (опционально).\nПолезно для документирования содержимого."
+        },
+        "embeddingProvider": {
+          "type": "string",
+          "description": "Провайдер embedding: \"openai\", \"openrouter\", \"ollama\".\nОпределяет, какой API использовать для генерации embeddings."
+        },
+        "embeddingModel": {
+          "type": "string",
+          "description": "Модель embedding: \"text-embedding-3-small\", \"nomic-embed-text\".\nОпределяет качество и размерность векторов."
+        },
+        "embeddingDimension": {
+          "type": "integer",
+          "format": "int32",
+          "title": "Размерность embedding вектора.\nОпределяется автоматически на основе модели.\nПримеры: 1536 (ada-002), 3072 (text-embedding-3-large)"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp создания базы знаний."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp последнего обновления (добавление/удаление чанков)."
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "ID владельца ресурса (FK на users table).\nИспользуется для access control."
+        }
+      },
+      "description": "KnowledgeBase представляет базу знаний для RAG.\n\nБаза знаний содержит чанки текста с embedding векторами.\nEmbedding модель фиксируется при создании и не может быть изменена\n(все чанки должны иметь одинаковую размерность вектора)."
+    },
+    "v1ListKnowledgeBasesResponse": {
+      "type": "object",
+      "properties": {
+        "knowledgeBases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1KnowledgeBase"
+          },
+          "description": "Список баз знаний пользователя.\nОтсортирован по created_at DESC."
+        },
+        "total": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Общее количество баз знаний (для пагинации)."
+        }
+      },
+      "description": "ListKnowledgeBasesResponse — ответ со списком баз знаний."
+    },
+    "v1ProcessDocumentResponse": {
+      "type": "object",
+      "properties": {
+        "chunksAdded": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Количество созданных чанков."
+        },
+        "totalCharacters": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Общее количество извлечённых символов.\nПолезно для понимания объёма документа."
+        },
+        "filename": {
+          "type": "string",
+          "description": "Оригинальное имя файла."
+        },
+        "documentId": {
+          "type": "string",
+          "description": "ID документа для reference.\nМожно использовать в metadata фильтрах для поиска по конкретному документу."
+        }
+      },
+      "description": "ProcessDocumentResponse — ответ на обработку документа."
+    },
+    "v1SearchMode": {
+      "type": "string",
+      "enum": [
+        "SEARCH_MODE_NONE",
+        "SEARCH_MODE_VECTOR",
+        "SEARCH_MODE_KEYWORD",
+        "SEARCH_MODE_HYBRID"
+      ],
+      "default": "SEARCH_MODE_NONE",
+      "description": "SearchMode определяет алгоритм поиска в Knowledge Base.\n\n - SEARCH_MODE_NONE: Не указан — используется VECTOR по умолчанию.\n - SEARCH_MODE_VECTOR: Векторный семантический поиск по embeddings.\nНаходит контекстуально похожие документы.\n - SEARCH_MODE_KEYWORD: Традиционный полнотекстовый поиск по ключевым словам.\nТочное совпадение терминов.\n - SEARCH_MODE_HYBRID: Гибридный поиск: комбинация vector + keyword.\nРекомендуется для большинства случаев."
+    },
+    "v1SearchResponse": {
+      "type": "object",
+      "properties": {
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1SearchResult"
+          },
+          "description": "Список результатов, отсортированных по score DESC."
+        }
+      },
+      "description": "SearchResponse — ответ с результатами поиска."
+    },
+    "v1SearchResult": {
+      "type": "object",
+      "properties": {
+        "chunkId": {
+          "type": "string",
+          "description": "ID чанка."
+        },
+        "content": {
+          "type": "string",
+          "description": "Текстовое содержимое чанка."
+        },
+        "score": {
+          "type": "number",
+          "format": "float",
+          "description": "Similarity score (0.0 - 1.0).\nЧем выше — тем более релевантен результат.\n1.0 = идеальное совпадение."
+        },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Metadata чанка.\nСодержит данные, переданные при добавлении:\nsource, category, document_id, и т.д."
+        }
+      },
+      "description": "SearchResult — один результат поиска."
+    }
+  }
+}

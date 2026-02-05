@@ -1,0 +1,46 @@
+version: v1alpha
+deps:
+    [
+        github.com/googleapis/googleapis,
+        github.com/grpc-ecosystem/grpc-gateway,
+        github.com/bufbuild/protoc-gen-validate,
+    ]
+generate:
+    inputs:
+        - git_repo:
+            url: "github.com/sipki-tech/workflow"
+            sub_directory: "api"
+            out: "external"
+    plugins:
+        - remote: api.beta.easyp.tech/protocolbuffers/go
+          out: .
+          opts:
+              paths: source_relative
+        - remote: api.beta.easyp.tech/grpc/go
+          out: .
+          opts:
+              paths: source_relative
+              require_unimplemented_servers: false
+        - remote: api.beta.easyp.tech/grpc-ecosystem/gateway
+          out: .
+          opts:
+              paths: source_relative
+        - remote: api.beta.easyp.tech/grpc-ecosystem/openapiv2
+          out: .
+          opts:
+              simple_operation_ids: false
+              generate_unbound_methods: false
+        - remote: api.beta.easyp.tech/bufbuild/validate-go
+          out: .
+          opts:
+              paths: source_relative
+
+lint:
+    use:
+        - DEFAULT
+    except: []
+    ignore: []
+    ignore_only: {}
+    allow_comment_ignores: false
+    enum_zero_value_suffix: NONE
+    service_suffix: API

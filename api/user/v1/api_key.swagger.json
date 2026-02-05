@@ -1,0 +1,295 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "api/user/v1/api_key.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "APIKeyService"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/user/api/v1/apikeys": {
+      "get": {
+        "summary": "List all API keys for the authenticated user.\nDoes not return the actual key values, only metadata.",
+        "operationId": "APIKeyService_ListAPIKeys",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1ListAPIKeysResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "limit",
+            "description": "Maximum number of keys to return (1-100).",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "offset",
+            "description": "Offset for pagination.",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          }
+        ],
+        "tags": [
+          "APIKeyService"
+        ]
+      },
+      "post": {
+        "summary": "Create a new API key.\nThe full key is returned ONLY in this response - store it securely!",
+        "operationId": "APIKeyService_CreateAPIKey",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1CreateAPIKeyResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "description": "Request to create a new API key.",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/v1CreateAPIKeyRequest"
+            }
+          }
+        ],
+        "tags": [
+          "APIKeyService"
+        ]
+      }
+    },
+    "/user/api/v1/apikeys/{id}": {
+      "get": {
+        "summary": "Get API key info by ID.",
+        "operationId": "APIKeyService_GetAPIKey",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1GetAPIKeyResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "description": "ID of the key to retrieve.",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "APIKeyService"
+        ]
+      },
+      "delete": {
+        "summary": "Revoke an API key. This action cannot be undone.",
+        "operationId": "APIKeyService_RevokeAPIKey",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1RevokeAPIKeyResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "description": "ID of the key to revoke.",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "APIKeyService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "protobufAny": {
+      "type": "object",
+      "properties": {
+        "@type": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": {}
+    },
+    "rpcStatus": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/protobufAny"
+          }
+        }
+      }
+    },
+    "v1APIKeyExpiration": {
+      "type": "string",
+      "enum": [
+        "API_KEY_EXPIRATION_UNSPECIFIED",
+        "API_KEY_EXPIRATION_WEEK",
+        "API_KEY_EXPIRATION_MONTH",
+        "API_KEY_EXPIRATION_YEAR",
+        "API_KEY_EXPIRATION_NEVER"
+      ],
+      "default": "API_KEY_EXPIRATION_UNSPECIFIED",
+      "description": "Expiration options for API keys.\n\n - API_KEY_EXPIRATION_WEEK: 1 week\n - API_KEY_EXPIRATION_MONTH: 1 month\n - API_KEY_EXPIRATION_YEAR: 1 year\n - API_KEY_EXPIRATION_NEVER: Never expires"
+    },
+    "v1APIKeyInfo": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique identifier of the key."
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable name."
+        },
+        "prefix": {
+          "type": "string",
+          "description": "Key prefix for identification (e.g., \"sk_7xK9...\")."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the key was created."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the key expires (null if never)."
+        },
+        "lastUsedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the key was last used (null if never)."
+        },
+        "revoked": {
+          "type": "boolean",
+          "description": "Whether the key has been revoked."
+        }
+      },
+      "description": "Metadata about an API key (does not contain the actual key)."
+    },
+    "v1CreateAPIKeyRequest": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Human-readable name for the key (e.g., \"Production Bot\", \"Test Integration\")."
+        },
+        "expiration": {
+          "$ref": "#/definitions/v1APIKeyExpiration",
+          "description": "Expiration period for the key."
+        }
+      },
+      "description": "Request to create a new API key."
+    },
+    "v1CreateAPIKeyResponse": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "title": "The full API key. This is the ONLY time it will be shown.\nFormat: sk_\u003crandom_string\u003e"
+        },
+        "info": {
+          "$ref": "#/definitions/v1APIKeyInfo",
+          "description": "Metadata about the created key."
+        }
+      },
+      "title": "Response containing the newly created API key.\nIMPORTANT: The full key is only returned once - store it securely!"
+    },
+    "v1GetAPIKeyResponse": {
+      "type": "object",
+      "properties": {
+        "info": {
+          "$ref": "#/definitions/v1APIKeyInfo",
+          "description": "Metadata about the key."
+        }
+      },
+      "description": "Response containing the API key info."
+    },
+    "v1ListAPIKeysResponse": {
+      "type": "object",
+      "properties": {
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1APIKeyInfo"
+          },
+          "description": "List of API key metadata."
+        },
+        "total": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Total number of keys for the user."
+        }
+      },
+      "description": "Response containing the list of API keys."
+    },
+    "v1RevokeAPIKeyResponse": {
+      "type": "object",
+      "description": "Response for key revocation."
+    }
+  }
+}

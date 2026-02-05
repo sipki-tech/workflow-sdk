@@ -1,0 +1,1055 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "api/workflow/v1/execution.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "WorkflowExecutionAPI"
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {},
+  "definitions": {
+    "protobufAny": {
+      "type": "object",
+      "properties": {
+        "@type": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": {}
+    },
+    "rpcStatus": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/protobufAny"
+          }
+        }
+      }
+    },
+    "v1APISource": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "title": "URL API с поддержкой шаблонов.\nПример: \"https://api.notion.com/v1/pages/{{page_id}}\""
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "HTTP заголовки запроса.\nПример: {\"Authorization\": \"Bearer {{api_token}}\", \"Notion-Version\": \"2022-06-28\"}"
+        },
+        "responsePath": {
+          "type": "string",
+          "description": "JSONPath для извлечения данных из ответа (опционально).\nПример: \"$.data.items\" — извлечёт массив items из data.\nЕсли не указан — используется весь ответ."
+        }
+      },
+      "description": "APISource — GET запрос к внешнему read-only API.\nИспользуется для получения данных из таблиц, Notion, CRM и т.д."
+    },
+    "v1AnswerChunk": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string",
+          "description": "Часть контента ответа.\nВ streaming режиме — фрагмент текста.\nВ blocking режиме — полный ответ."
+        },
+        "isFinal": {
+          "type": "boolean",
+          "description": "Флаг финального chunk'а.\ntrue = это последний chunk ответа."
+        }
+      },
+      "description": "AnswerChunk — часть ответа пользователю.\nОтправляется AnswerNode в streaming режиме.\n\nВ streaming режиме контент приходит по частям:\n- {\"content\": \"Hello\", \"is_final\": false}\n- {\"content\": \" \", \"is_final\": false}\n- {\"content\": \"world!\", \"is_final\": true}\n\nВ blocking режиме приходит один chunk с полным ответом."
+    },
+    "v1AnswerConfig": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string",
+          "description": "Контент ответа с поддержкой шаблонов.\n{{variable}} будет заменён на значение переменной из state.\nМожет быть статическим текстом или шаблоном."
+        }
+      },
+      "description": "AnswerConfig возвращает ответ пользователю.\nПоддерживает шаблонные переменные: {{llm_output}}, {{summary}} и т.д.\n\nПример:\n```yaml\nanswer:\n  content: \"{{llm_response}}\"\n```\n\nПример со статическим текстом:\n```yaml\nanswer:\n  content: \"Спасибо за обращение! Ваш запрос обработан.\"\n```"
+    },
+    "v1Assignment": {
+      "type": "object",
+      "properties": {
+        "variable": {
+          "type": "string",
+          "description": "Имя переменной для установки."
+        },
+        "value": {
+          "type": "string",
+          "description": "Значение для установки.\nПоддерживает шаблоны {{variable}} и JSON path {{var.field}}, {{arr[0]}}."
+        },
+        "condition": {
+          "$ref": "#/definitions/v1Condition",
+          "description": "Опционально: выполнить присваивание только если условие true.\nЕсли не указано — присваивание выполняется всегда."
+        }
+      },
+      "description": "Assignment — одно присваивание переменной."
+    },
+    "v1AutoMemoryConfig": {
+      "type": "object",
+      "properties": {
+        "knowledgeBaseId": {
+          "type": "string",
+          "description": "ID целевой базы знаний для сохранения фактов.\nДолжна существовать и принадлежать owner_id."
+        },
+        "focusAreas": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Темы для фокусировки при извлечении.\nПример: [\"preferences\", \"personal_info\", \"decisions\", \"contacts\"]\nLLM извлекает только факты, относящиеся к этим темам."
+        },
+        "trigger": {
+          "$ref": "#/definitions/v1AutoMemoryTrigger",
+          "title": "Когда запускать извлечение.\nALWAYS — каждое выполнение\nON_NEW_INFO — только при обнаружении новой информации (планируется)"
+        },
+        "metadataKeys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Переменные состояния для копирования в metadata чанков.\nПример: [\"sys.client_id\", \"sys.conversation_id\", \"tenant_id\"]\nЭти значения сохраняются в metadata для последующей фильтрации."
+        },
+        "outputVariable": {
+          "type": "string",
+          "description": "Имя переменной для сохранения извлечённых фактов (опционально).\nЕсли указано — извлечённые факты также будут доступны в переменных."
+        },
+        "maxTreeDepth": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Максимальная глубина в дереве KB (для будущего использования)."
+        },
+        "allowCreateSections": {
+          "type": "boolean",
+          "description": "Разрешить создание новых секций KB (для будущего использования)."
+        },
+        "systemPrompt": {
+          "type": "string",
+          "description": "Кастомный системный промпт для извлечения (переопределяет дефолтный).\nПозволяет настроить формат и правила извлечения."
+        },
+        "filterKeys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Переменные состояния для фильтрации при дедупликации.\nКРИТИЧНО для изоляции памяти между клиентами!\nПример: [\"sys.client_id\"] — дедупликация происходит только в рамках одного клиента."
+        },
+        "embeddingProvider": {
+          "type": "string",
+          "description": "Провайдер embedding: \"openai\", \"ollama\", \"openrouter\".\nЕсли не указан — используется провайдер из KB."
+        },
+        "embeddingModel": {
+          "type": "string",
+          "title": "Модель embedding: \"text-embedding-3-small\", \"nomic-embed-text\".\nВАЖНО: dimension модели должна совпадать с KB!"
+        },
+        "embeddingApiKey": {
+          "type": "string",
+          "title": "API ключ для embedding провайдера (BYOK).\nПоддерживает шаблоны: \"{{openai_api_key}}\""
+        },
+        "embeddingBaseUrl": {
+          "type": "string",
+          "title": "Base URL для кастомных endpoint (Ollama, self-hosted).\nПример: \"http://localhost:11434\""
+        }
+      },
+      "description": "AutoMemoryConfig автоматически извлекает знания из диалога в Knowledge Base.\nИспользует LLM для извлечения фактов, релевантных focus_areas.\n\nfilter_keys обеспечивает изоляцию памяти:\n• [] (пусто)              — глобальная KB, без фильтрации (по умолчанию)\n• [\"sys.client_id\"]       — per-client память (каждый клиент видит только своё)\n• [\"sys.conversation_id\"] — per-conversation память\n• [\"sys.client_id\", \"tenant_id\"] — multi-tenant + per-client\n\nПример базового использования:\n```yaml\nauto_memory:\n  knowledge_base_id: \"user-facts\"\n  focus_areas: [\"preferences\", \"personal_info\", \"decisions\"]\n  trigger: AUTO_MEMORY_TRIGGER_ALWAYS\n  metadata_keys: [\"sys.client_id\"]\n  output_variable: \"extracted_facts\"\n```\n\nПример с изоляцией per-client (рекомендуется для B2B/B2C):\n```yaml\nauto_memory:\n  knowledge_base_id: \"user-memory\"\n  focus_areas: [\"preferences\", \"facts\"]\n  trigger: AUTO_MEMORY_TRIGGER_ALWAYS\n  metadata_keys: [\"sys.client_id\", \"sys.conversation_id\"]\n  filter_keys: [\"sys.client_id\"]\n```\n\nКак работает изоляция:\n1. Client A: \"My name is Alice\" → факт сохраняется с client_id: \"A\"\n2. Client B: \"My name is Alice\" → НЕ дедуплицируется (другой клиент), сохраняется с client_id: \"B\"\n3. Client A: \"My name is Alice\" (повторно) → дедуплицируется (тот же факт, тот же клиент)"
+    },
+    "v1AutoMemoryTrigger": {
+      "type": "string",
+      "enum": [
+        "AUTO_MEMORY_TRIGGER_UNSPECIFIED",
+        "AUTO_MEMORY_TRIGGER_ALWAYS",
+        "AUTO_MEMORY_TRIGGER_ON_NEW_INFO"
+      ],
+      "default": "AUTO_MEMORY_TRIGGER_UNSPECIFIED",
+      "description": "AutoMemoryTrigger определяет, когда запускать извлечение знаний.\n\n - AUTO_MEMORY_TRIGGER_UNSPECIFIED: Не указано — используется ALWAYS по умолчанию.\n - AUTO_MEMORY_TRIGGER_ALWAYS: Извлекать факты при каждом выполнении workflow.\n - AUTO_MEMORY_TRIGGER_ON_NEW_INFO: Извлекать только при обнаружении новой информации (планируется).\nLLM анализирует, есть ли новые факты перед извлечением."
+    },
+    "v1BreakConfig": {
+      "type": "object",
+      "properties": {
+        "condition": {
+          "$ref": "#/definitions/v1Condition",
+          "description": "Опционально: условие для break.\nЕсли не указано — break выполняется безусловно.\nЕсли указано — break только когда условие true."
+        }
+      },
+      "description": "BreakConfig — выход из текущего цикла.\n\nПример YAML:\n```yaml\nfound_result:\n  break:\n    condition:\n      variable: \"result_quality\"\n      operator: CONDITION_OPERATOR_GREATER_THAN_OR_EQUALS\n      value: \"0.9\"\n```"
+    },
+    "v1Condition": {
+      "type": "object",
+      "properties": {
+        "variable": {
+          "type": "string",
+          "title": "Имя переменной для проверки.\nПоддерживает системные переменные: \"sys.client_id\", \"sys.conversation_id\".\nПример: \"intent\", \"user_type\", \"sys.client_id\""
+        },
+        "operator": {
+          "$ref": "#/definitions/v1ConditionOperator",
+          "description": "Оператор сравнения.\nСм. ConditionOperator для полного списка."
+        },
+        "value": {
+          "type": "string",
+          "title": "Значение для бинарных операторов (equals, contains и т.д.).\nПоддерживает шаблоны: \"{{expected_value}}\""
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "title": "Значения для операторов in/not_in.\nПример: [\"buy\", \"purchase\", \"order\"]"
+        },
+        "caseInsensitive": {
+          "type": "boolean",
+          "title": "Регистронезависимое сравнение строк.\nПо умолчанию: false (регистрозависимое)"
+        }
+      },
+      "description": "Condition — одно условие для сравнения переменной со значением."
+    },
+    "v1ConditionGroup": {
+      "type": "object",
+      "properties": {
+        "conditions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1Condition"
+          },
+          "description": "Условия, объединённые логическим AND."
+        }
+      },
+      "description": "ConditionGroup — набор условий, объединённых AND.\nВсе условия в группе должны быть истинны."
+    },
+    "v1ConditionOperator": {
+      "type": "string",
+      "enum": [
+        "CONDITION_OPERATOR_UNSPECIFIED",
+        "CONDITION_OPERATOR_EQUALS",
+        "CONDITION_OPERATOR_NOT_EQUALS",
+        "CONDITION_OPERATOR_CONTAINS",
+        "CONDITION_OPERATOR_NOT_CONTAINS",
+        "CONDITION_OPERATOR_STARTS_WITH",
+        "CONDITION_OPERATOR_ENDS_WITH",
+        "CONDITION_OPERATOR_MATCHES",
+        "CONDITION_OPERATOR_IS_EMPTY",
+        "CONDITION_OPERATOR_IS_NOT_EMPTY",
+        "CONDITION_OPERATOR_NUMERIC_EQUALS",
+        "CONDITION_OPERATOR_GREATER",
+        "CONDITION_OPERATOR_LESS",
+        "CONDITION_OPERATOR_GREATER_EQ",
+        "CONDITION_OPERATOR_LESS_EQ",
+        "CONDITION_OPERATOR_IS_TRUE",
+        "CONDITION_OPERATOR_IS_FALSE",
+        "CONDITION_OPERATOR_IN",
+        "CONDITION_OPERATOR_NOT_IN"
+      ],
+      "default": "CONDITION_OPERATOR_UNSPECIFIED",
+      "description": "ConditionOperator определяет все доступные операторы сравнения.\nОрганизованы по категориям для удобства.\n\n - CONDITION_OPERATOR_UNSPECIFIED: Не указан — ошибка валидации.\n - CONDITION_OPERATOR_EQUALS: Точное совпадение строки.\n\"hello\" EQUALS \"hello\" → true\n - CONDITION_OPERATOR_NOT_EQUALS: Строки не равны.\n\"hello\" NOT_EQUALS \"world\" → true\n - CONDITION_OPERATOR_CONTAINS: Содержит подстроку.\n\"hello world\" CONTAINS \"world\" → true\n - CONDITION_OPERATOR_NOT_CONTAINS: Не содержит подстроку.\n\"hello world\" NOT_CONTAINS \"foo\" → true\n - CONDITION_OPERATOR_STARTS_WITH: Начинается с префикса.\n\"hello world\" STARTS_WITH \"hello\" → true\n - CONDITION_OPERATOR_ENDS_WITH: Заканчивается суффиксом.\n\"hello world\" ENDS_WITH \"world\" → true\n - CONDITION_OPERATOR_MATCHES: Совпадает с регулярным выражением.\n\"user@example.com\" MATCHES \"^[a-z]+@\" → true\n - CONDITION_OPERATOR_IS_EMPTY: Проверка на пустую строку.\n\"\" IS_EMPTY → true\n - CONDITION_OPERATOR_IS_NOT_EMPTY: Проверка на непустую строку.\n\"hello\" IS_NOT_EMPTY → true\n - CONDITION_OPERATOR_NUMERIC_EQUALS: Числовое равенство.\n\"42\" NUMERIC_EQUALS \"42\" → true\n\"42.0\" NUMERIC_EQUALS \"42\" → true\n - CONDITION_OPERATOR_GREATER: Больше чем.\n\"100\" GREATER \"50\" → true\n - CONDITION_OPERATOR_LESS: Меньше чем.\n\"25\" LESS \"50\" → true\n - CONDITION_OPERATOR_GREATER_EQ: Больше или равно.\n\"100\" GREATER_EQ \"100\" → true\n - CONDITION_OPERATOR_LESS_EQ: Меньше или равно.\n\"50\" LESS_EQ \"100\" → true\n - CONDITION_OPERATOR_IS_TRUE: Проверка на \"true\" (регистронезависимо).\n\"true\", \"True\", \"TRUE\" IS_TRUE → true\n\"1\" IS_TRUE → true\n - CONDITION_OPERATOR_IS_FALSE: Проверка на \"false\" (регистронезависимо).\n\"false\", \"False\", \"FALSE\" IS_FALSE → true\n\"0\" IS_FALSE → true\n - CONDITION_OPERATOR_IN: Значение входит в список.\n\"buy\" IN [\"buy\", \"purchase\", \"order\"] → true\n - CONDITION_OPERATOR_NOT_IN: Значение не входит в список.\n\"cancel\" NOT_IN [\"buy\", \"purchase\"] → true"
+    },
+    "v1ConversationConfig": {
+      "type": "object",
+      "properties": {
+        "variables": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Начальные переменные для нового диалога.\nКлюч — имя переменной, значение — шаблон или статика.\nПример: {\"previous_summary\": \"{{dialog_summary}}\", \"user_name\": \"{{name}}\"}"
+        }
+      },
+      "description": "ConversationConfig создаёт новый диалог с заданными начальными переменными.\nПолезно для ротации диалога с сохранением контекста.\n\nПример:\n```yaml\nconversation:\n  variables:\n    previous_summary: \"{{dialog_summary}}\"\n    user_name: \"{{extracted_name}}\"\n    user_preferences: \"{{user_prefs}}\"\n```\n\nТипичный сценарий:\n1. SummaryNode → суммаризует текущий диалог\n2. ConversationNode → создаёт новый диалог с summary в переменных\n3. Новый диалог начинается с чистой историей, но с контекстом"
+    },
+    "v1ConversationContext": {
+      "type": "object",
+      "properties": {
+        "maxMessages": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Максимальное количество сообщений для загрузки.\n0 = загрузить все сообщения.\nРекомендуется: 10-20 для большинства случаев."
+        },
+        "maxTokens": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Максимальное количество токенов в контексте.\nАльтернатива max_messages для точного контроля.\n0 = не ограничивать по токенам."
+        },
+        "includeSystemMessages": {
+          "type": "boolean",
+          "title": "Включать системные сообщения в контекст.\nПо умолчанию: true"
+        }
+      },
+      "description": "ConversationContext — настройки загрузки истории диалога.\nПрименяются при продолжении существующего диалога.\n\nПример:\n```json\n{\n  \"max_messages\": 20,\n  \"include_system_messages\": false\n}\n```"
+    },
+    "v1ConversationSource": {
+      "type": "object",
+      "description": "ConversationSource указывает на суммаризацию всей истории диалога.\nПустое сообщение — параметры не требуются."
+    },
+    "v1ExecutionOptions": {
+      "type": "object",
+      "properties": {
+        "timeoutMs": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Таймаут выполнения в миллисекундах.\n0 = использовать дефолт сервера (обычно 60 секунд)."
+        },
+        "summarization": {
+          "$ref": "#/definitions/v1SummarizationConfig",
+          "description": "Настройки автоматической суммаризации диалога.\nКогда срабатывает — диалог суммаризируется и (опционально)\nсоздаётся новый диалог с summary в контексте."
+        }
+      },
+      "description": "ExecutionOptions — опции выполнения workflow."
+    },
+    "v1HTTPRequestConfig": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "title": "URL запроса с поддержкой шаблонов.\nПример: \"https://api.example.com/users/{{user_id}}\""
+        },
+        "method": {
+          "type": "string",
+          "title": "HTTP метод: \"GET\", \"POST\", \"PUT\", \"DELETE\", \"PATCH\".\nПо умолчанию: \"GET\""
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "HTTP заголовки запроса.\nПоддерживают шаблоны в значениях."
+        },
+        "body": {
+          "type": "string",
+          "description": "Тело запроса с поддержкой шаблонов.\nИспользуется для POST, PUT, PATCH."
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "format": "int32",
+          "title": "Таймаут запроса в миллисекундах.\nПо умолчанию: 30000 (30 секунд)"
+        },
+        "outputVariable": {
+          "type": "string",
+          "description": "Имя переменной для сохранения ответа.\nОтвет сохраняется как строка (JSON или текст)."
+        }
+      },
+      "description": "HTTPRequestConfig выполняет внешние HTTP запросы.\nПоддерживает все HTTP методы, заголовки и тело с шаблонами.\n\nПример GET:\n```yaml\nhttp_request:\n  url: \"https://api.example.com/users/{{user_id}}\"\n  method: \"GET\"\n  headers:\n    Authorization: \"Bearer {{api_token}}\"\n  timeout_ms: 5000\n  output_variable: \"user_data\"\n```\n\nПример POST:\n```yaml\nhttp_request:\n  url: \"https://api.example.com/orders\"\n  method: \"POST\"\n  headers:\n    Authorization: \"Bearer {{api_token}}\"\n    Content-Type: \"application/json\"\n  body: '{\"client_id\": \"{{sys.client_id}}\", \"items\": {{cart_items}}}'\n  timeout_ms: 10000\n  output_variable: \"order_response\"\n```"
+    },
+    "v1InputParameter": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Имя параметра, например \"api_key\", \"user_id\".\nДолжно быть уникальным в рамках workflow."
+        },
+        "type": {
+          "type": "string",
+          "description": "Подсказка типа: \"string\", \"number\", \"boolean\", \"json\".\nИспользуется для валидации и UI."
+        },
+        "required": {
+          "type": "boolean",
+          "description": "Является ли параметр обязательным.\nЕсли true и параметр не передан — ошибка валидации."
+        },
+        "defaultValue": {
+          "type": "string",
+          "description": "Значение по умолчанию, если параметр не передан.\nИгнорируется если required = true."
+        }
+      },
+      "description": "InputParameter определяет один входной параметр.\nПараметры доступны в workflow как переменные через {{parameter_name}}."
+    },
+    "v1IterationMode": {
+      "type": "object",
+      "properties": {
+        "sourceVariable": {
+          "type": "string",
+          "title": "Имя переменной, содержащей JSON массив.\nПример: \"documents\", где documents = [\"doc1\", \"doc2\", \"doc3\"]"
+        },
+        "currentItemVariable": {
+          "type": "string",
+          "description": "Имя переменной для текущего элемента в итерации.\nВ каждой итерации содержит текущий элемент массива."
+        }
+      },
+      "description": "IterationMode — итерация по JSON массиву (for-each паттерн)."
+    },
+    "v1KnowledgeBaseSource": {
+      "type": "object",
+      "properties": {
+        "knowledgeBaseId": {
+          "type": "string",
+          "description": "ID базы знаний для поиска.\nДолжна существовать и принадлежать owner_id."
+        },
+        "smartRouting": {
+          "type": "boolean",
+          "title": "Умный роутинг: LLM выбирает релевантные секции KB.\nЕсли true — сначала LLM определяет, какие секции релевантны запросу.\n(Планируется)"
+        },
+        "mode": {
+          "$ref": "#/definitions/v1SearchMode",
+          "title": "Режим поиска: vector, keyword, hybrid.\nПо умолчанию: SEARCH_MODE_VECTOR"
+        },
+        "similarityThreshold": {
+          "type": "number",
+          "format": "float",
+          "title": "Минимальный порог similarity score (0.0 - 1.0).\nРезультаты с score ниже порога отфильтровываются.\nПо умолчанию: 0.0 (все результаты)"
+        },
+        "filters": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Фильтры по metadata чанков.\nНапример: {\"category\": \"electronics\", \"client_id\": \"{{sys.client_id}}\"}"
+        },
+        "embeddingProvider": {
+          "type": "string",
+          "description": "Провайдер embedding: \"openai\", \"ollama\", \"openrouter\".\nЕсли не указан — используется провайдер из KB."
+        },
+        "embeddingModel": {
+          "type": "string",
+          "title": "Модель embedding: \"text-embedding-3-small\", \"nomic-embed-text\".\nВАЖНО: dimension модели должна совпадать с KB!"
+        },
+        "embeddingApiKey": {
+          "type": "string",
+          "title": "API ключ для embedding провайдера (BYOK).\nПоддерживает шаблоны: \"{{openai_api_key}}\""
+        },
+        "embeddingBaseUrl": {
+          "type": "string",
+          "title": "Base URL для кастомных endpoint (Ollama, self-hosted).\nПример: \"http://localhost:11434\""
+        }
+      },
+      "description": "KnowledgeBaseSource — поиск по внутренней базе знаний.\nИспользует pgvector для векторного similarity search.\n\nРежимы поиска:\n• VECTOR  — семантический поиск по embeddings\n• KEYWORD — традиционный полнотекстовый поиск\n• HYBRID  — комбинация vector + keyword (рекомендуется)"
+    },
+    "v1LLMConfig": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "description": "Провайдер LLM: \"openai\", \"groq\", \"anthropic\", \"ollama\".\nОпределяет, какой API endpoint использовать."
+        },
+        "model": {
+          "type": "string",
+          "description": "Название модели: \"gpt-4o\", \"gpt-4o-mini\", \"llama-3.3-70b-versatile\".\nДолжна быть доступна у выбранного провайдера."
+        },
+        "apiKey": {
+          "type": "string",
+          "description": "API ключ для провайдера.\nПоддерживает шаблоны: \"{{api_key}}\" для передачи из переменных.\nBYOK: клиент предоставляет свой ключ."
+        },
+        "baseUrl": {
+          "type": "string",
+          "title": "Базовый URL для самостоятельно развёрнутых моделей (опционально).\nНапример, для Ollama: \"http://localhost:11434/v1\""
+        },
+        "systemPrompt": {
+          "type": "string",
+          "description": "Системный промпт — задаёт роль и поведение модели.\nПоддерживает шаблонные переменные."
+        },
+        "userPrompt": {
+          "type": "string",
+          "description": "Пользовательский промпт — основной запрос к модели.\nОбычно включает {{user_message}} и контекст из других узлов."
+        },
+        "temperature": {
+          "type": "number",
+          "format": "float",
+          "title": "Температура генерации (0.0 - 2.0).\n0.0 = детерминированный, 1.0 = креативный.\nПо умолчанию: 0.7"
+        },
+        "maxTokens": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Максимальное количество токенов в ответе.\n0 = использовать дефолт провайдера."
+        },
+        "outputVariable": {
+          "type": "string",
+          "description": "Имя переменной для сохранения результата.\nРезультат будет доступен как {{output_variable}} в следующих узлах."
+        }
+      },
+      "description": "LLMConfig вызывает языковую модель с BYOK (Bring Your Own Key) паттерном.\nКлиент предоставляет свои API credentials.\n\nПример:\n```yaml\nllm:\n  provider: \"openai\"\n  model: \"gpt-4o\"\n  api_key: \"{{openai_api_key}}\"\n  system_prompt: \"You are a helpful sales assistant.\"\n  user_prompt: \"User asked: {{user_message}}\\n\\nContext: {{kb_results}}\"\n  temperature: 0.7\n  max_tokens: 1000\n  output_variable: \"llm_response\"\n```\n\nПример с Groq:\n```yaml\nllm:\n  provider: \"groq\"\n  model: \"llama-3.3-70b-versatile\"\n  api_key: \"{{groq_api_key}}\"\n  system_prompt: \"Classify user intent: buy, support, other\"\n  user_prompt: \"{{user_message}}\"\n  output_variable: \"intent\"\n```"
+    },
+    "v1LLMRefinerConfig": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "description": "Провайдер LLM: \"openai\", \"groq\".\nРекомендуется использовать дешёвую модель (gpt-4o-mini)."
+        },
+        "model": {
+          "type": "string",
+          "description": "Модель: \"gpt-4o-mini\", \"llama-3.3-70b-versatile\"."
+        },
+        "apiKey": {
+          "type": "string",
+          "description": "API ключ (BYOK)."
+        },
+        "prompt": {
+          "type": "string",
+          "title": "Промпт для рефайнмента.\nДоступны переменные: {{query}}, {{context}} (результаты поиска).\nПример: \"Extract relevant information about {{query}} from:\\n{{context}}\""
+        }
+      },
+      "description": "LLMRefinerConfig — опциональный LLM для рефайнмента результатов retrieval.\nИспользуется для суммаризации, фильтрации или переформулирования."
+    },
+    "v1LoopConfig": {
+      "type": "object",
+      "properties": {
+        "iteration": {
+          "$ref": "#/definitions/v1IterationMode",
+          "description": "For-each итерация по JSON массиву."
+        },
+        "while": {
+          "$ref": "#/definitions/v1WhileMode",
+          "description": "Повторение пока условие не станет true."
+        },
+        "maxIterations": {
+          "type": "integer",
+          "format": "int32",
+          "title": "Максимальное количество итераций (защита от бесконечных циклов).\nПо умолчанию: 100"
+        },
+        "indexVariable": {
+          "type": "string",
+          "title": "Имя переменной для текущего индекса итерации.\nПример: \"loop_index\", \"i\""
+        },
+        "outputVariable": {
+          "type": "string",
+          "description": "DEPRECATED: используй body_graph вместо этого.\nИмя переменной для сбора результатов всех итераций.\nРезультаты собираются в JSON массив."
+        },
+        "bodyNodeIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "DEPRECATED: используй body_graph вместо этого.\nID узлов тела цикла — подграф для выполнения в каждой итерации.\nУзлы выполняются последовательно в указанном порядке."
+        },
+        "bodyGraph": {
+          "$ref": "#/definitions/v1Workflow",
+          "description": "NEW: Вложенный граф для выполнения на каждой итерации.\nЗаменяет body_node_ids, позволяя полноценную вложенную логику."
+        },
+        "reducer": {
+          "$ref": "#/definitions/v1ReducerConfig",
+          "description": "NEW: Конфигурация сбора результатов итераций (Reducer).\nПозволяет накапливать результаты с различными операциями."
+        }
+      },
+      "description": "LoopConfig предоставляет итерацию по списку или повторение до условия.\nИспользует oneof для взаимоисключающих режимов.\n\nПример (итерация по списку):\n```yaml\nloop:\n  iteration:\n    source_variable: \"documents\"\n    current_item_variable: \"doc\"\n  max_iterations: 100\n  index_variable: \"i\"\n  output_variable: \"processed_docs\"\n  body_node_ids: [\"process_doc\", \"save_result\"]\n```\n\nПример (while — повторение до условия):\n```yaml\nloop:\n  while:\n    exit_condition: \"{{is_complete}} == true\"\n  max_iterations: 10\n  index_variable: \"attempt\"\n  body_node_ids: [\"refine_answer\", \"check_quality\"]\n```"
+    },
+    "v1Node": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Уникальный идентификатор узла в рамках workflow.\nИспользуется в next_node_ids других узлов и в событиях стриминга."
+        },
+        "nextNodeIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "ID узлов, которые выполняются после этого узла.\nПустой список означает конец ветки выполнения.\nSwitchNode может переопределить это через NextOverride."
+        },
+        "answer": {
+          "$ref": "#/definitions/v1AnswerConfig",
+          "description": "Вернуть ответ пользователю (финальный узел цепочки)."
+        },
+        "llm": {
+          "$ref": "#/definitions/v1LLMConfig",
+          "description": "Вызвать языковую модель (OpenAI, Groq, Anthropic и др.)."
+        },
+        "retrieval": {
+          "$ref": "#/definitions/v1RetrievalConfig",
+          "description": "Поиск данных в Knowledge Base, Web или API."
+        },
+        "httpRequest": {
+          "$ref": "#/definitions/v1HTTPRequestConfig",
+          "description": "Выполнить HTTP запрос к внешнему API."
+        },
+        "switch": {
+          "$ref": "#/definitions/v1SwitchConfig",
+          "description": "Условное ветвление (switch-case паттерн)."
+        },
+        "autoMemory": {
+          "$ref": "#/definitions/v1AutoMemoryConfig",
+          "description": "Автоматическое извлечение знаний в KB."
+        },
+        "summary": {
+          "$ref": "#/definitions/v1SummaryConfig",
+          "description": "Суммаризация диалога или переменной."
+        },
+        "conversation": {
+          "$ref": "#/definitions/v1ConversationConfig",
+          "description": "Создание нового диалога с переносом контекста."
+        },
+        "loop": {
+          "$ref": "#/definitions/v1LoopConfig",
+          "description": "Цикл — итерация по списку или повторение до условия."
+        },
+        "break": {
+          "$ref": "#/definitions/v1BreakConfig",
+          "description": "Выход из текущего цикла (break)."
+        },
+        "setVariable": {
+          "$ref": "#/definitions/v1SetVariableConfig",
+          "description": "Установка переменных без вызова LLM."
+        }
+      },
+      "description": "Node представляет один узел выполнения в графе workflow.\nКаждый узел имеет уникальный ID, список следующих узлов и конфигурацию типа."
+    },
+    "v1NodeCompleted": {
+      "type": "object",
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "description": "ID завершившегося узла."
+        },
+        "durationMs": {
+          "type": "string",
+          "format": "int64",
+          "description": "Время выполнения узла в миллисекундах.\nПолезно для мониторинга производительности."
+        }
+      },
+      "description": "NodeCompleted — событие успешного завершения узла."
+    },
+    "v1NodeFailed": {
+      "type": "object",
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "description": "ID узла, в котором произошла ошибка."
+        },
+        "errorMessage": {
+          "type": "string",
+          "description": "Сообщение об ошибке.\nМожет содержать детали для отладки."
+        }
+      },
+      "description": "NodeFailed — событие ошибки в узле.\nПосле этого события выполнение workflow прекращается."
+    },
+    "v1NodeOutput": {
+      "type": "object",
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "description": "ID узла, записавшего переменную."
+        },
+        "variableName": {
+          "type": "string",
+          "title": "Имя переменной.\nПример: \"llm_response\", \"intent\", \"kb_results\""
+        },
+        "value": {
+          "type": "string",
+          "description": "Значение переменной (строка или JSON)."
+        }
+      },
+      "description": "NodeOutput — событие записи переменной.\nОтправляется когда узел сохраняет результат в state."
+    },
+    "v1NodeStarted": {
+      "type": "object",
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "description": "ID узла, который начал выполнение."
+        },
+        "nodeType": {
+          "$ref": "#/definitions/v1NodeType",
+          "description": "Тип узла (LLM, Answer, Switch и т.д.).\nПолезно для UI — показать иконку или анимацию."
+        },
+        "timestampMs": {
+          "type": "string",
+          "format": "int64",
+          "description": "Unix timestamp в миллисекундах."
+        }
+      },
+      "description": "NodeStarted — событие начала выполнения узла.\nОтправляется перед началом работы узла."
+    },
+    "v1NodeType": {
+      "type": "string",
+      "enum": [
+        "NODE_TYPE_NONE",
+        "NODE_TYPE_ANSWER",
+        "NODE_TYPE_LLM",
+        "NODE_TYPE_RETRIEVAL",
+        "NODE_TYPE_HTTP_REQUEST",
+        "NODE_TYPE_SWITCH",
+        "NODE_TYPE_AUTO_MEMORY",
+        "NODE_TYPE_SUMMARY",
+        "NODE_TYPE_CONVERSATION",
+        "NODE_TYPE_LOOP",
+        "NODE_TYPE_BREAK",
+        "NODE_TYPE_SET_VARIABLE"
+      ],
+      "default": "NODE_TYPE_NONE",
+      "description": "NodeType — перечисление для идентификации типа узла в StreamEvent.\nИспользуется в событиях NodeStarted для UI отображения."
+    },
+    "v1ReduceOperation": {
+      "type": "string",
+      "enum": [
+        "REDUCE_OPERATION_UNSPECIFIED",
+        "REDUCE_OPERATION_APPEND",
+        "REDUCE_OPERATION_FLATTEN",
+        "REDUCE_OPERATION_MERGE",
+        "REDUCE_OPERATION_DEEP_MERGE"
+      ],
+      "default": "REDUCE_OPERATION_UNSPECIFIED",
+      "description": "ReduceOperation — операция для комбинирования результатов итераций.\n\n - REDUCE_OPERATION_APPEND: Добавить элемент в массив: [a, b] + c → [a, b, c]\nИспользуй когда каждая итерация возвращает один элемент.\n - REDUCE_OPERATION_FLATTEN: Объединить массивы (flatten): [a, b] + [c, d] → [a, b, c, d]\nИспользуй когда каждая итерация возвращает массив элементов.\n - REDUCE_OPERATION_MERGE: Объединить объекты (shallow): {a:1} + {b:2} → {a:1, b:2}\nИспользуй для сбора key-value пар.\n - REDUCE_OPERATION_DEEP_MERGE: Глубокое объединение объектов (recursive).\nИспользуй для сложных вложенных структур."
+    },
+    "v1ReducerConfig": {
+      "type": "object",
+      "properties": {
+        "initValue": {
+          "type": "string",
+          "description": "Начальное значение аккумулятора (JSON string).\nПримеры: \"[]\" для массива, \"{}\" для объекта, \"0\" для числа."
+        },
+        "accumulatorVariable": {
+          "type": "string",
+          "description": "Имя переменной аккумулятора, доступной внутри body_graph.\nBody nodes могут читать текущее состояние через {{accumulator_variable}}.\nПолезно для LLM: видеть уже собранные данные для дедупликации."
+        },
+        "collectFrom": {
+          "type": "string",
+          "description": "Имя переменной, из которой брать результат после каждой итерации.\nЭта переменная должна быть установлена внутри body_graph."
+        },
+        "operation": {
+          "$ref": "#/definitions/v1ReduceOperation",
+          "description": "Операция для комбинирования результатов."
+        },
+        "outputVariable": {
+          "type": "string",
+          "description": "Имя переменной для сохранения финального результата после цикла."
+        },
+        "skipCondition": {
+          "$ref": "#/definitions/v1Condition",
+          "description": "Опционально: условие для пропуска итерации (не добавлять в результат).\nЕсли условие true — результат этой итерации пропускается."
+        }
+      },
+      "description": "ReducerConfig — конфигурация сбора результатов итераций.\n\nПример YAML:\n```yaml\nreducer:\n  init_value: \"[]\"\n  accumulator_variable: \"all_results\"\n  collect_from: \"iteration_result\"\n  operation: REDUCE_OPERATION_FLATTEN\n  output_variable: \"final_results\"\n```"
+    },
+    "v1ResponseMode": {
+      "type": "string",
+      "enum": [
+        "RESPONSE_MODE_UNSPECIFIED",
+        "RESPONSE_MODE_STREAMING",
+        "RESPONSE_MODE_BLOCKING"
+      ],
+      "default": "RESPONSE_MODE_UNSPECIFIED",
+      "description": "ResponseMode определяет режим доставки ответа.\n\n - RESPONSE_MODE_UNSPECIFIED: Не указан — используется STREAMING по умолчанию.\n - RESPONSE_MODE_STREAMING: Streaming: события отправляются по мере генерации.\nКлиент получает AnswerChunk в реальном времени.\nРекомендуется для интерактивных приложений.\n - RESPONSE_MODE_BLOCKING: Blocking: ожидание полного ответа.\nВсе события отправляются одним batch в конце.\nПодходит для batch-обработки и API интеграций."
+    },
+    "v1RetrievalConfig": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Поисковый запрос с поддержкой шаблонов.\nДля API source может быть пустым."
+        },
+        "topK": {
+          "type": "integer",
+          "format": "int32",
+          "title": "Количество результатов для возврата.\nПо умолчанию: 5"
+        },
+        "outputVariable": {
+          "type": "string",
+          "description": "Имя переменной для сохранения результатов.\nРезультаты сохраняются как отформатированная строка."
+        },
+        "knowledgeBase": {
+          "$ref": "#/definitions/v1KnowledgeBaseSource",
+          "description": "Поиск по внутренней базе знаний (pgvector)."
+        },
+        "webSearch": {
+          "$ref": "#/definitions/v1WebSearchSource",
+          "description": "Поиск в интернете (Tavily, Brave)."
+        },
+        "api": {
+          "$ref": "#/definitions/v1APISource",
+          "description": "GET запрос к внешнему API."
+        },
+        "refiner": {
+          "$ref": "#/definitions/v1LLMRefinerConfig",
+          "description": "Опциональный LLM для рефайнмента результатов.\nПолезно для суммаризации или фильтрации нерелевантных результатов."
+        }
+      },
+      "description": "RetrievalConfig извлекает данные из Knowledge Base, Web Search или API.\nИспользует oneof для взаимоисключающих типов источников.\n\nПример (Knowledge Base):\n```yaml\nretrieval:\n  query: \"{{user_message}}\"\n  top_k: 5\n  output_variable: \"kb_context\"\n  knowledge_base:\n    knowledge_base_id: \"product-docs-kb\"\n    mode: SEARCH_MODE_HYBRID\n    similarity_threshold: 0.7\n```\n\nПример (Web Search с BYOK):\n```yaml\nretrieval:\n  query: \"latest news about {{topic}}\"\n  top_k: 5\n  output_variable: \"web_results\"\n  web_search:\n    provider: \"tavily\"\n    api_key: \"{{tavily_api_key}}\"\n```\n\nПример (API):\n```yaml\nretrieval:\n  query: \"\"\n  output_variable: \"api_data\"\n  api:\n    url: \"https://api.example.com/products?category={{category}}\"\n    headers:\n      Authorization: \"Bearer {{api_token}}\"\n```"
+    },
+    "v1SearchMode": {
+      "type": "string",
+      "enum": [
+        "SEARCH_MODE_NONE",
+        "SEARCH_MODE_VECTOR",
+        "SEARCH_MODE_KEYWORD",
+        "SEARCH_MODE_HYBRID"
+      ],
+      "default": "SEARCH_MODE_NONE",
+      "description": "SearchMode определяет алгоритм поиска в Knowledge Base.\n\n - SEARCH_MODE_NONE: Не указан — используется VECTOR по умолчанию.\n - SEARCH_MODE_VECTOR: Векторный семантический поиск по embeddings.\nНаходит контекстуально похожие документы.\n - SEARCH_MODE_KEYWORD: Традиционный полнотекстовый поиск по ключевым словам.\nТочное совпадение терминов.\n - SEARCH_MODE_HYBRID: Гибридный поиск: комбинация vector + keyword.\nРекомендуется для большинства случаев."
+    },
+    "v1SendMessageResponse": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "description": "ID диалога (существующего или созданного)."
+        },
+        "newConversationCreated": {
+          "type": "boolean",
+          "description": "Флаг: был ли создан новый диалог.\ntrue — новый диалог, false — продолжение существующего."
+        },
+        "parentConversationId": {
+          "type": "string",
+          "description": "ID родительского диалога (если есть связь)."
+        },
+        "event": {
+          "$ref": "#/definitions/v1StreamEvent",
+          "description": "Событие выполнения.\nСодержит информацию о прогрессе или результате."
+        }
+      },
+      "description": "SendMessageResponse — ответ с событием выполнения.\n\nВ streaming режиме клиент получает множество ответов,\nкаждый содержит одно событие.\n\nВ blocking режиме все события накапливаются и отправляются\nв конце выполнения."
+    },
+    "v1SetVariableConfig": {
+      "type": "object",
+      "properties": {
+        "assignments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1Assignment"
+          },
+          "description": "Список присваиваний переменных.\nВыполняются последовательно в указанном порядке."
+        }
+      },
+      "description": "SetVariableConfig — установка одной или нескольких переменных.\n\nПример YAML:\n```yaml\nprepare_data:\n  set_variable:\n    assignments:\n      - variable: \"formatted_query\"\n        value: \"Search for: {{user_query}}\"\n      - variable: \"result_count\"\n        value: \"{{results.length}}\"\n        condition:\n          variable: \"results\"\n          operator: CONDITION_OPERATOR_IS_NOT_EMPTY\n```"
+    },
+    "v1StreamEvent": {
+      "type": "object",
+      "properties": {
+        "nodeStarted": {
+          "$ref": "#/definitions/v1NodeStarted",
+          "description": "Узел начал выполнение."
+        },
+        "nodeOutput": {
+          "$ref": "#/definitions/v1NodeOutput",
+          "description": "Узел записал значение в переменную."
+        },
+        "nodeCompleted": {
+          "$ref": "#/definitions/v1NodeCompleted",
+          "description": "Узел успешно завершил выполнение."
+        },
+        "nodeFailed": {
+          "$ref": "#/definitions/v1NodeFailed",
+          "description": "Узел завершился с ошибкой."
+        },
+        "answerChunk": {
+          "$ref": "#/definitions/v1AnswerChunk",
+          "description": "Часть ответа пользователю (от AnswerNode)."
+        }
+      },
+      "description": "StreamEvent — одно событие выполнения workflow.\nСодержит ровно один тип события через oneof."
+    },
+    "v1SummarizationConfig": {
+      "type": "object",
+      "properties": {
+        "maxMessages": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Суммаризировать после N сообщений."
+        },
+        "maxTokens": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Суммаризировать после N токенов в истории."
+        },
+        "inactivityMinutes": {
+          "type": "integer",
+          "format": "int32",
+          "description": "Суммаризировать после N минут неактивности."
+        },
+        "autoCreateNewConversation": {
+          "type": "boolean",
+          "description": "Автоматически создавать новый диалог после суммаризации.\nЕсли true — создаётся новый диалог с summary в переменных.\nСтарый диалог сохраняется как parent."
+        }
+      },
+      "description": "SummarizationConfig — настройки автоматической суммаризации.\nОпределяет, когда диалог должен быть суммаризирован.\n\nПример:\n```json\n{\n  \"max_messages\": 50,\n  \"auto_create_new_conversation\": true\n}\n```"
+    },
+    "v1SummaryConfig": {
+      "type": "object",
+      "properties": {
+        "conversation": {
+          "$ref": "#/definitions/v1ConversationSource",
+          "description": "Суммаризировать всю историю диалога."
+        },
+        "variable": {
+          "$ref": "#/definitions/v1VariableSource",
+          "description": "Суммаризировать содержимое переменной."
+        },
+        "outputVariable": {
+          "type": "string",
+          "description": "Имя переменной для сохранения summary."
+        },
+        "provider": {
+          "type": "string",
+          "description": "Провайдер LLM: \"openai\", \"groq\".\nРекомендуется дешёвая модель (gpt-4o-mini)."
+        },
+        "model": {
+          "type": "string",
+          "description": "Модель: \"gpt-4o-mini\", \"llama-3.3-70b-versatile\"."
+        },
+        "apiKey": {
+          "type": "string",
+          "description": "API ключ (BYOK)."
+        },
+        "prompt": {
+          "type": "string",
+          "title": "Промпт для суммаризации.\nПример: \"Summarize this conversation, focusing on user intent and key decisions.\""
+        }
+      },
+      "description": "SummaryConfig суммаризирует диалог или переменную с помощью LLM.\nИспользует oneof для взаимоисключающих типов источников.\n\nПример (суммаризация диалога):\n```yaml\nsummary:\n  conversation: {}\n  output_variable: \"dialog_summary\"\n  provider: \"openai\"\n  model: \"gpt-4o-mini\"\n  api_key: \"{{openai_api_key}}\"\n  prompt: \"Summarize the key points of this conversation in 2-3 sentences.\"\n```\n\nПример (суммаризация переменной):\n```yaml\nsummary:\n  variable:\n    variable_name: \"long_document\"\n  output_variable: \"document_summary\"\n  provider: \"groq\"\n  model: \"llama-3.3-70b-versatile\"\n  api_key: \"{{groq_api_key}}\"\n  prompt: \"Create a concise summary of this document.\"\n```"
+    },
+    "v1SwitchCase": {
+      "type": "object",
+      "properties": {
+        "conditionGroups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1ConditionGroup"
+          },
+          "description": "Группы условий, объединённые OR.\nЕсли хотя бы одна группа истинна — case срабатывает."
+        },
+        "nextNodeId": {
+          "type": "string",
+          "description": "ID узла для выполнения, если case сработал.\nПереопределяет next_node_ids текущего узла."
+        }
+      },
+      "description": "SwitchCase представляет один case с условиями и целевым узлом."
+    },
+    "v1SwitchConfig": {
+      "type": "object",
+      "properties": {
+        "cases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1SwitchCase"
+          },
+          "description": "Список case'ов, проверяются по порядку.\nПервый case, условия которого истинны, выигрывает."
+        },
+        "defaultNodeId": {
+          "type": "string",
+          "description": "ID узла по умолчанию, если ни один case не сработал.\nЕсли не указан и ни один case не сработал — выполнение продолжается по next_node_ids."
+        }
+      },
+      "description": "SwitchConfig обеспечивает условное ветвление с множественными case'ами.\n\nЛогика: OR между condition_groups, AND внутри каждой group (DNF).\nCases проверяются по порядку, первое совпадение выигрывает.\n\nПример:\n```yaml\nswitch:\n  cases:\n    - condition_groups:\n        - conditions:\n            - variable: \"intent\"\n              operator: CONDITION_OPERATOR_CONTAINS\n              value: \"buy\"\n      next_node_id: \"sales_flow\"\n    - condition_groups:\n        - conditions:\n            - variable: \"intent\"\n              operator: CONDITION_OPERATOR_CONTAINS\n              value: \"support\"\n      next_node_id: \"support_flow\"\n  default_node_id: \"general_flow\"\n```\n\nПример с несколькими условиями (AND):\n```yaml\nswitch:\n  cases:\n    - condition_groups:\n        - conditions:\n            - variable: \"is_premium\"\n              operator: CONDITION_OPERATOR_IS_TRUE\n            - variable: \"intent\"\n              operator: CONDITION_OPERATOR_EQUALS\n              value: \"urgent\"\n      next_node_id: \"priority_queue\"\n```"
+    },
+    "v1ValidateWorkflowResponse": {
+      "type": "object",
+      "properties": {
+        "valid": {
+          "type": "boolean",
+          "description": "Флаг валидности workflow.\ntrue = workflow корректен и готов к выполнению."
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1ValidationError"
+          },
+          "description": "Список ошибок валидации (пуст, если valid = true)."
+        }
+      },
+      "description": "ValidateWorkflowResponse — результат валидации workflow.\n\nПример успешной валидации:\n```json\n{\n  \"valid\": true,\n  \"errors\": []\n}\n```\n\nПример с ошибками:\n```json\n{\n  \"valid\": false,\n  \"errors\": [\n    {\n      \"node_id\": \"llm_node\",\n      \"field\": \"api_key\",\n      \"message\": \"api_key is required\"\n    },\n    {\n      \"node_id\": \"router\",\n      \"field\": \"next_node_ids\",\n      \"message\": \"referenced node 'missing_node' does not exist\"\n    }\n  ]\n}\n```"
+    },
+    "v1ValidationError": {
+      "type": "object",
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "description": "ID узла, в котором найдена ошибка.\nМожет быть пустым для глобальных ошибок."
+        },
+        "field": {
+          "type": "string",
+          "title": "Имя поля с ошибкой.\nПример: \"api_key\", \"next_node_ids\", \"output_variable\""
+        },
+        "message": {
+          "type": "string",
+          "title": "Описание ошибки.\nПример: \"api_key is required\", \"invalid JSON in body\""
+        }
+      },
+      "description": "ValidationError — одна ошибка валидации."
+    },
+    "v1VariableSource": {
+      "type": "object",
+      "properties": {
+        "variableName": {
+          "type": "string",
+          "title": "Имя переменной для суммаризации.\nПример: \"long_document\", \"kb_results\""
+        }
+      },
+      "description": "VariableSource указывает на суммаризацию содержимого переменной."
+    },
+    "v1WebSearchSource": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "description": "Провайдер поиска: \"tavily\", \"brave\"."
+        },
+        "apiKey": {
+          "type": "string",
+          "title": "API ключ провайдера (BYOK).\nПоддерживает шаблоны: \"{{tavily_api_key}}\""
+        }
+      },
+      "description": "WebSearchSource — поиск в интернете через внешние провайдеры.\nBYOK: клиент предоставляет свой API ключ.\n\nПоддерживаемые провайдеры:\n• tavily — оптимизирован для LLM, возвращает чистый контент\n• brave  — privacy-focused поисковый API"
+    },
+    "v1WhileMode": {
+      "type": "object",
+      "properties": {
+        "exitCondition": {
+          "type": "string",
+          "title": "Условие выхода из цикла.\nЦикл продолжается, пока условие = false.\nПример: \"{{is_done}} == true\", \"{{quality_score}} \u003e= 0.9\""
+        }
+      },
+      "description": "WhileMode — повторение пока условие выхода не станет true."
+    },
+    "v1Workflow": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Уникальный идентификатор workflow.\nИспользуется для логирования, трейсинга и связи с conversations."
+        },
+        "name": {
+          "type": "string",
+          "description": "Человекочитаемое название workflow.\nОтображается в UI и логах."
+        },
+        "input": {
+          "$ref": "#/definitions/v1WorkflowInput",
+          "description": "Определение входных параметров workflow.\nПозволяет задать обязательные и опциональные параметры с дефолтами."
+        },
+        "nodes": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/v1Node"
+          },
+          "description": "Все узлы workflow, индексированные по уникальному node_id.\nКлюч карты — это ID узла, который используется в next_node_ids.\nПервый узел в алфавитном порядке считается точкой входа (или можно явно указать)."
+        }
+      },
+      "description": "Workflow представляет полное определение графа workflow.\nСодержит коллекцию узлов, соединённых через next_node_ids.\n\nПример JSON:\n```json\n{\n  \"id\": \"sales-agent\",\n  \"name\": \"Sales Agent Workflow\",\n  \"nodes\": {\n    \"classifier\": { \"llm\": {...}, \"next_node_ids\": [\"router\"] },\n    \"router\": { \"switch\": {...} },\n    \"answer\": { \"answer\": {\"content\": \"{{response}}\"} }\n  }\n}\n```"
+    },
+    "v1WorkflowInput": {
+      "type": "object",
+      "properties": {
+        "parameters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1InputParameter"
+          },
+          "description": "Список параметров, которые можно передать в workflow."
+        }
+      },
+      "description": "WorkflowInput определяет ожидаемые входные параметры для выполнения workflow.\nИспользуется для валидации и документирования API."
+    }
+  }
+}
