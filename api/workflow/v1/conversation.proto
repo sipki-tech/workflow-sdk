@@ -1,0 +1,383 @@
+syntax = "proto3";
+
+package api.workflow.v1;
+
+option go_package = "github.com/sipki-tech/sipki-workflow/api/workflow/v1;pb";
+
+import "google/api/annotations.proto";
+import "google/protobuf/timestamp.proto";
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                          CONVERSATION API                                     ║
+// ║                                                                                ║
+// ║  ConversationAPI предоставляет CRUD операции для управления диалогами.        ║
+// ║                                                                                ║
+// ║  Ключевые концепции:                                                          ║
+// ║  • Conversation — контейнер для истории сообщений и переменных состояния      ║
+// ║  • Message — одно сообщение в диалоге (user, assistant, system)               ║
+// ║  • Variables — key-value хранилище состояния диалога                          ║
+// ║                                                                                ║
+// ║  Идентификаторы:                                                              ║
+// ║  • owner_id — ID владельца ресурса (из users table, для access control)       ║
+// ║  • client_id — внешний ID конечного пользователя (от API caller)              ║
+// ║  • workflow_id — ID workflow, создавшего диалог                               ║
+// ║  • parent_conversation_id — связь с предыдущим диалогом (после суммаризации)  ║
+// ║                                                                                ║
+// ║  Аутентификация:                                                              ║
+// ║  • owner_id извлекается из auth token (не передаётся явно)                    ║
+// ║  • Все операции фильтруются по owner_id автоматически                         ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+service ConversationAPI {
+  // GetConversation возвращает диалог по ID.
+  //
+  // Доступ: только к своим диалогам (owner_id из token).
+  //
+  // Пример запроса:
+  //   GET /workflow/api/v1/conversations/conv-abc-123
+  //
+  // Пример ответа:
+  //   {
+  //     "id": "conv-abc-123",
+  //     "owner_id": "user-1",
+  //     "client_id": "client-456",
+  //     "workflow_id": "sales-agent",
+  //     "created_at": "2024-01-15T10:30:00Z",
+  //     "updated_at": "2024-01-15T11:45:00Z"
+  //   }
+  rpc GetConversation(GetConversationRequest) returns (Conversation) {
+    option (google.api.http) = {
+      get: "/workflow/api/v1/conversations/{id}"
+    };
+  }
+
+  // ListConversations возвращает список диалогов с пагинацией и фильтрами.
+  //
+  // Доступ: только свои диалоги (owner_id из token).
+  //
+  // Пример запроса:
+  //   GET /workflow/api/v1/conversations?client_id=client-456&limit=10&offset=0
+  //
+  // Пример ответа:
+  //   {
+  //     "conversations": [...],
+  //     "total": 42
+  //   }
+  rpc ListConversations(ListConversationsRequest) returns (ListConversationsResponse) {
+    option (google.api.http) = {
+      get: "/workflow/api/v1/conversations"
+    };
+  }
+
+  // DeleteConversation удаляет диалог и все связанные данные.
+  //
+  // Удаляются каскадно:
+  // • Все сообщения диалога
+  // • Все переменные диалога
+  //
+  // Пример запроса:
+  //   DELETE /workflow/api/v1/conversations/conv-abc-123
+  //
+  // Пример ответа:
+  //   {"success": true}
+  rpc DeleteConversation(DeleteConversationRequest) returns (DeleteConversationResponse) {
+    option (google.api.http) = {
+      delete: "/workflow/api/v1/conversations/{id}"
+    };
+  }
+
+  // GetMessages возвращает сообщения диалога.
+  //
+  // Поддерживает лимит для получения последних N сообщений.
+  // Сообщения возвращаются в хронологическом порядке (от старых к новым).
+  //
+  // Пример запроса:
+  //   GET /workflow/api/v1/conversations/conv-abc-123/messages?limit=20
+  //
+  // Пример ответа:
+  //   {
+  //     "messages": [
+  //       {"role": "MESSAGE_ROLE_USER", "content": "Hello"},
+  //       {"role": "MESSAGE_ROLE_ASSISTANT", "content": "Hi! How can I help?"}
+  //     ]
+  //   }
+  rpc GetMessages(GetMessagesRequest) returns (GetMessagesResponse) {
+    option (google.api.http) = {
+      get: "/workflow/api/v1/conversations/{conversation_id}/messages"
+    };
+  }
+
+  // GetVariables возвращает переменные состояния диалога.
+  //
+  // Переменные хранят контекст между вызовами workflow:
+  // • Извлечённые данные (имя пользователя, предпочтения)
+  // • Summary предыдущих диалогов
+  // • Промежуточные результаты workflow
+  //
+  // Пример запроса:
+  //   GET /workflow/api/v1/conversations/conv-abc-123/variables
+  //
+  // Пример ответа:
+  //   {
+  //     "variables": {
+  //       "user_name": "Alice",
+  //       "previous_summary": "User asked about pricing...",
+  //       "intent": "buy"
+  //     }
+  //   }
+  rpc GetVariables(GetVariablesRequest) returns (GetVariablesResponse) {
+    option (google.api.http) = {
+      get: "/workflow/api/v1/conversations/{conversation_id}/variables"
+    };
+  }
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                              MESSAGES                                         ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// Conversation представляет один диалог.
+//
+// Диалог создаётся автоматически при первом вызове SendMessage
+// или явно через ConversationNode в workflow.
+//
+// Lifecycle:
+// 1. Создание: SendMessage без conversation_id → новый диалог
+// 2. Продолжение: SendMessage с conversation_id → существующий диалог
+// 3. Ротация: ConversationNode → новый диалог с parent_conversation_id
+// 4. Удаление: DeleteConversation → каскадное удаление
+message Conversation {
+  // Уникальный идентификатор диалога (UUID).
+  string id = 1;
+
+  // ID владельца ресурса (FK на users table).
+  // Используется для access control — пользователь видит только свои диалоги.
+  string owner_id = 2;
+
+  // Внешний идентификатор конечного пользователя.
+  // Предоставляется вызывающей стороной API (client_id в SendMessageRequest).
+  // Позволяет группировать диалоги по конечным пользователям.
+  string client_id = 3;
+
+  // ID workflow, который создал или последним обработал диалог.
+  // Полезно для фильтрации диалогов по типу workflow.
+  string workflow_id = 4;
+
+  // ID родительского диалога (опционально).
+  // Устанавливается при создании нового диалога после суммаризации.
+  // Позволяет отследить цепочку связанных диалогов.
+  string parent_conversation_id = 5;
+
+  // Timestamp создания диалога.
+  google.protobuf.Timestamp created_at = 6;
+
+  // Timestamp последнего обновления (новое сообщение или изменение переменных).
+  google.protobuf.Timestamp updated_at = 7;
+}
+
+// ConversationWithDetails — диалог с полной информацией.
+// Включает историю сообщений и переменные состояния.
+//
+// Используется для полного экспорта диалога или отображения в UI.
+message ConversationWithDetails {
+  // Базовая информация о диалоге.
+  Conversation conversation = 1;
+
+  // История сообщений в хронологическом порядке.
+  repeated Message messages = 2;
+
+  // Переменные состояния диалога.
+  map<string, string> variables = 3;
+}
+
+// Message представляет одно сообщение в диалоге.
+//
+// Сообщения создаются:
+// • AnswerNode — записывает assistant message
+// • SendMessage — записывает user message
+// • Система — может записывать system messages
+message Message {
+  // Уникальный идентификатор сообщения (UUID).
+  string id = 1;
+
+  // ID диалога, которому принадлежит сообщение.
+  string conversation_id = 2;
+
+  // Роль отправителя сообщения.
+  MessageRole role = 3;
+
+  // Текстовое содержимое сообщения.
+  string content = 4;
+
+  // Chain of thought / reasoning (если доступно).
+  // Некоторые модели (o1, Claude) возвращают процесс рассуждения.
+  // Хранится отдельно для возможности показа/скрытия в UI.
+  string thinks = 5;
+
+  // Timestamp создания сообщения.
+  google.protobuf.Timestamp created_at = 6;
+}
+
+// MessageRole определяет роль отправителя сообщения.
+//
+// Соответствует стандартным ролям OpenAI/Anthropic API.
+enum MessageRole {
+  // Не указано — ошибка валидации.
+  MESSAGE_ROLE_UNSPECIFIED = 0;
+
+  // Системное сообщение — инструкции для модели.
+  // Обычно задаёт роль и поведение ассистента.
+  MESSAGE_ROLE_SYSTEM = 1;
+
+  // Сообщение пользователя — входные данные от конечного пользователя.
+  MESSAGE_ROLE_USER = 2;
+
+  // Сообщение ассистента — ответ AI модели.
+  MESSAGE_ROLE_ASSISTANT = 3;
+
+  // Сообщение функции — результат вызова function/tool.
+  // Используется в function calling flow.
+  MESSAGE_ROLE_FUNCTION = 4;
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                           REQUEST / RESPONSE                                  ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// GetConversationRequest — запрос на получение диалога.
+//
+// Пример:
+// ```json
+// {
+//   "id": "conv-abc-123",
+//   "include_details": true
+// }
+// ```
+message GetConversationRequest {
+  // ID диалога для получения.
+  string id = 1;
+
+  // Включить сообщения и переменные в ответ.
+  // Если true — возвращается ConversationWithDetails (через GetMessages/GetVariables).
+  // Если false — только базовая информация Conversation.
+  // Примечание: в текущей реализации детали доступны через отдельные методы.
+  bool include_details = 2;
+}
+
+// ListConversationsRequest — запрос на список диалогов.
+//
+// Пример без фильтров:
+// ```json
+// {
+//   "limit": 20,
+//   "offset": 0
+// }
+// ```
+//
+// Пример с фильтрами:
+// ```json
+// {
+//   "client_id": "client-456",
+//   "workflow_id": "sales-agent",
+//   "limit": 10,
+//   "offset": 0
+// }
+// ```
+message ListConversationsRequest {
+  // Фильтр по client_id (опционально).
+  // Возвращает только диалоги с указанным конечным пользователем.
+  string client_id = 1;
+
+  // Фильтр по workflow_id (опционально).
+  // Возвращает только диалоги, созданные указанным workflow.
+  string workflow_id = 2;
+
+  // Максимальное количество результатов.
+  // По умолчанию: 20, максимум: 100.
+  int32 limit = 3;
+
+  // Смещение для пагинации.
+  // По умолчанию: 0.
+  int32 offset = 4;
+}
+
+// ListConversationsResponse — ответ со списком диалогов.
+message ListConversationsResponse {
+  // Список диалогов (отсортирован по updated_at DESC).
+  repeated Conversation conversations = 1;
+
+  // Общее количество диалогов (для пагинации).
+  // Учитывает применённые фильтры.
+  int32 total = 2;
+}
+
+// DeleteConversationRequest — запрос на удаление диалога.
+message DeleteConversationRequest {
+  // ID диалога для удаления.
+  string id = 1;
+}
+
+// DeleteConversationResponse — ответ на удаление диалога.
+message DeleteConversationResponse {
+  // Флаг успешного удаления.
+  // false может означать, что диалог не найден (но это также 404 ошибка).
+  bool success = 1;
+}
+
+// GetMessagesRequest — запрос на получение сообщений диалога.
+//
+// Пример получения последних 20 сообщений:
+// ```json
+// {
+//   "conversation_id": "conv-abc-123",
+//   "limit": 20
+// }
+// ```
+//
+// Пример получения всех сообщений:
+// ```json
+// {
+//   "conversation_id": "conv-abc-123",
+//   "limit": 0
+// }
+// ```
+message GetMessagesRequest {
+  // ID диалога.
+  string conversation_id = 1;
+
+  // Количество последних сообщений для возврата.
+  // 0 = вернуть все сообщения.
+  // Рекомендуется указывать лимит для больших диалогов.
+  int32 limit = 2;
+}
+
+// GetMessagesResponse — ответ со списком сообщений.
+message GetMessagesResponse {
+  // Сообщения в хронологическом порядке (от старых к новым).
+  // Если был указан limit — возвращаются последние N сообщений.
+  repeated Message messages = 1;
+}
+
+// GetVariablesRequest — запрос на получение переменных диалога.
+message GetVariablesRequest {
+  // ID диалога.
+  string conversation_id = 1;
+}
+
+// GetVariablesResponse — ответ с переменными диалога.
+//
+// Пример:
+// ```json
+// {
+//   "variables": {
+//     "user_name": "Alice",
+//     "intent": "buy",
+//     "previous_summary": "User discussed pricing options..."
+//   }
+// }
+// ```
+message GetVariablesResponse {
+  // Key-value хранилище переменных состояния.
+  // Ключ — имя переменной, значение — строка (может быть JSON).
+  map<string, string> variables = 1;
+}

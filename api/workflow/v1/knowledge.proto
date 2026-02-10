@@ -1,0 +1,567 @@
+syntax = "proto3";
+
+package api.workflow.v1;
+
+option go_package = "github.com/sipki-tech/sipki-workflow/api/workflow/v1;pb";
+
+import "google/api/annotations.proto";
+import "google/protobuf/timestamp.proto";
+import "api/workflow/v1/workflow.proto";
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                          KNOWLEDGE BASE API                                   ║
+// ║                                                                                ║
+// ║  KnowledgeBaseAPI предоставляет управление базами знаний для RAG.             ║
+// ║                                                                                ║
+// ║  Ключевые концепции:                                                          ║
+// ║  • Knowledge Base — контейнер для документов и чанков                         ║
+// ║  • Chunk — единица хранения текста с embedding вектором                       ║
+// ║  • Embedding — векторное представление текста для семантического поиска       ║
+// ║                                                                                ║
+// ║  BYOK (Bring Your Own Key):                                                   ║
+// ║  • Embedding провайдер и модель задаются при создании KB                      ║
+// ║  • API ключ для embedding передаётся при добавлении чанков                    ║
+// ║                                                                                ║
+// ║  Поддерживаемые embedding провайдеры:                                         ║
+// ║  • openai     — text-embedding-3-small, text-embedding-3-large, ada-002       ║
+// ║  • openrouter — различные модели через OpenRouter API                         ║
+// ║  • ollama     — локальные модели (nomic-embed-text, mxbai-embed-large)        ║
+// ║                                                                                ║
+// ║  Хранение:                                                                    ║
+// ║  • PostgreSQL с расширением pgvector                                          ║
+// ║  • HNSW индекс для быстрого approximate nearest neighbor search               ║
+// ║  • Metadata в JSONB для фильтрации                                            ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+service KnowledgeBaseAPI {
+  // CreateKnowledgeBase создаёт новую базу знаний.
+  //
+  // При создании задаётся embedding провайдер и модель.
+  // Dimension определяется автоматически на основе модели.
+  //
+  // Пример запроса:
+  //   POST /workflow/api/v1/kb
+  //   {
+  //     "name": "Product Documentation",
+  //     "description": "Technical docs for our products",
+  //     "embedding_provider": "openai",
+  //     "embedding_model": "text-embedding-3-small"
+  //   }
+  //
+  // Пример ответа:
+  //   {
+  //     "id": "kb-abc-123",
+  //     "name": "Product Documentation",
+  //     "embedding_dimension": 1536,
+  //     ...
+  //   }
+  rpc CreateKnowledgeBase(CreateKnowledgeBaseRequest) returns (KnowledgeBase) {
+    option (google.api.http) = {
+      post: "/workflow/api/v1/kb"
+      body: "*"
+    };
+  }
+
+  // GetKnowledgeBase возвращает базу знаний по ID.
+  //
+  // Пример запроса:
+  //   GET /workflow/api/v1/kb/kb-abc-123
+  //
+  // Пример ответа:
+  //   {
+  //     "id": "kb-abc-123",
+  //     "name": "Product Documentation",
+  //     "description": "Technical docs for our products",
+  //     "embedding_provider": "openai",
+  //     "embedding_model": "text-embedding-3-small",
+  //     "embedding_dimension": 1536,
+  //     "created_at": "2024-01-15T10:30:00Z",
+  //     "updated_at": "2024-01-15T11:45:00Z",
+  //     "owner_id": "user-1"
+  //   }
+  rpc GetKnowledgeBase(GetKnowledgeBaseRequest) returns (KnowledgeBase) {
+    option (google.api.http) = {
+      get: "/workflow/api/v1/kb/{id}"
+    };
+  }
+
+  // ListKnowledgeBases возвращает список баз знаний пользователя.
+  //
+  // Пример запроса:
+  //   GET /workflow/api/v1/kb?limit=10&offset=0
+  //
+  // Пример ответа:
+  //   {
+  //     "knowledge_bases": [...],
+  //     "total": 5
+  //   }
+  rpc ListKnowledgeBases(ListKnowledgeBasesRequest) returns (ListKnowledgeBasesResponse) {
+    option (google.api.http) = {
+      get: "/workflow/api/v1/kb"
+    };
+  }
+
+  // DeleteKnowledgeBase удаляет базу знаний и все связанные данные.
+  //
+  // Удаляются каскадно:
+  // • Все чанки и их embeddings
+  //
+  // Пример запроса:
+  //   DELETE /workflow/api/v1/kb/kb-abc-123
+  //
+  // Пример ответа:
+  //   {"success": true}
+  rpc DeleteKnowledgeBase(DeleteKnowledgeBaseRequest) returns (DeleteKnowledgeBaseResponse) {
+    option (google.api.http) = {
+      delete: "/workflow/api/v1/kb/{id}"
+    };
+  }
+
+  // AddChunks добавляет текстовые чанки в базу знаний.
+  //
+  // Для каждого текста автоматически генерируется embedding.
+  // API ключ для embedding провайдера должен быть предоставлен в headers
+  // или настроен на сервере.
+  //
+  // Пример запроса:
+  //   POST /workflow/api/v1/kb/kb-abc-123/chunks
+  //   {
+  //     "texts": [
+  //       "First chunk of documentation...",
+  //       "Second chunk about features..."
+  //     ],
+  //     "metadata": {
+  //       "source": "docs",
+  //       "category": "features"
+  //     }
+  //   }
+  //
+  // Пример ответа:
+  //   {"chunks_added": 2}
+  rpc AddChunks(AddChunksRequest) returns (AddChunksResponse) {
+    option (google.api.http) = {
+      post: "/workflow/api/v1/kb/{knowledge_base_id}/chunks"
+      body: "*"
+    };
+  }
+
+  // ProcessDocument обрабатывает файл из хранилища в базу знаний.
+  //
+  // Поддерживаемые форматы: PDF, TXT, MD, HTML.
+  //
+  // Процесс:
+  // 1. Загрузка файла из MinIO по file_id
+  // 2. Парсинг документа (извлечение текста)
+  // 3. Разбиение на чанки (chunking)
+  // 4. Генерация embeddings для каждого чанка
+  // 5. Сохранение в базу знаний
+  //
+  // Пример запроса:
+  //   POST /workflow/api/v1/kb/kb-abc-123/process
+  //   {
+  //     "file_id": "file-xyz-789",
+  //     "chunking_config": {
+  //       "chunk_size": 1000,
+  //       "chunk_overlap": 200
+  //     },
+  //     "metadata": {
+  //       "document_type": "manual",
+  //       "version": "2.0"
+  //     }
+  //   }
+  //
+  // Пример ответа:
+  //   {
+  //     "chunks_added": 42,
+  //     "total_characters": 85000,
+  //     "filename": "product-manual.pdf",
+  //     "document_id": "doc-abc-123"
+  //   }
+  rpc ProcessDocument(ProcessDocumentRequest) returns (ProcessDocumentResponse) {
+    option (google.api.http) = {
+      post: "/workflow/api/v1/kb/{knowledge_base_id}/process"
+      body: "*"
+    };
+  }
+
+  // Search выполняет семантический поиск по базе знаний.
+  //
+  // Поддерживаемые режимы:
+  // • VECTOR — семантический поиск по embeddings
+  // • KEYWORD — полнотекстовый поиск (планируется)
+  // • HYBRID — комбинация vector + keyword (планируется)
+  //
+  // Пример запроса:
+  //   POST /workflow/api/v1/kb/kb-abc-123/search
+  //   {
+  //     "query": "How to configure authentication?",
+  //     "mode": "SEARCH_MODE_VECTOR",
+  //     "similarity_threshold": 0.7,
+  //     "top_k": 5,
+  //     "filters": {
+  //       "category": "security"
+  //     }
+  //   }
+  //
+  // Пример ответа:
+  //   {
+  //     "results": [
+  //       {
+  //         "chunk_id": "chunk-1",
+  //         "content": "Authentication can be configured...",
+  //         "score": 0.92,
+  //         "metadata": {"category": "security", "source": "docs"}
+  //       },
+  //       ...
+  //     ]
+  //   }
+  rpc Search(SearchRequest) returns (SearchResponse) {
+    option (google.api.http) = {
+      post: "/workflow/api/v1/kb/{knowledge_base_id}/search"
+      body: "*"
+    };
+  }
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                              MESSAGES                                         ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// KnowledgeBase представляет базу знаний для RAG.
+//
+// База знаний содержит чанки текста с embedding векторами.
+// Embedding модель фиксируется при создании и не может быть изменена
+// (все чанки должны иметь одинаковую размерность вектора).
+message KnowledgeBase {
+  // Уникальный идентификатор базы знаний (UUID).
+  string id = 1;
+
+  // Название базы знаний.
+  // Должно быть уникальным в рамках owner_id.
+  string name = 2;
+
+  // Описание базы знаний (опционально).
+  // Полезно для документирования содержимого.
+  string description = 3;
+
+  // Провайдер embedding: "openai", "openrouter", "ollama".
+  // Определяет, какой API использовать для генерации embeddings.
+  string embedding_provider = 4;
+
+  // Модель embedding: "text-embedding-3-small", "nomic-embed-text".
+  // Определяет качество и размерность векторов.
+  string embedding_model = 5;
+
+  // Размерность embedding вектора.
+  // Определяется автоматически на основе модели.
+  // Примеры: 1536 (ada-002), 3072 (text-embedding-3-large)
+  int32 embedding_dimension = 6;
+
+  // Timestamp создания базы знаний.
+  google.protobuf.Timestamp created_at = 7;
+
+  // Timestamp последнего обновления (добавление/удаление чанков).
+  google.protobuf.Timestamp updated_at = 8;
+
+  // ID владельца ресурса (FK на users table).
+  // Используется для access control.
+  string owner_id = 9;
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                        CREATE KNOWLEDGE BASE                                  ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// CreateKnowledgeBaseRequest — запрос на создание базы знаний.
+//
+// Пример:
+// ```json
+// {
+//   "name": "Product Docs",
+//   "description": "Documentation for our SaaS product",
+//   "embedding_provider": "openai",
+//   "embedding_model": "text-embedding-3-small"
+// }
+// ```
+message CreateKnowledgeBaseRequest {
+  // Название базы знаний.
+  // Обязательное поле.
+  string name = 1;
+
+  // Namespace (slug) для API и workflows.
+  // Уникальный в рамках пользователя. Допустимые символы: a-z, 0-9, -.
+  // Если не указан — генерируется из name автоматически.
+  string namespace = 5;
+
+  // Описание базы знаний (опционально).
+  string description = 2;
+
+  // Провайдер embedding.
+  // Обязательное поле: "openai", "openrouter", "ollama".
+  string embedding_provider = 3;
+
+  // Модель embedding.
+  // Обязательное поле.
+  // OpenAI: "text-embedding-3-small", "text-embedding-3-large", "text-embedding-ada-002"
+  // Ollama: "nomic-embed-text", "mxbai-embed-large"
+  string embedding_model = 4;
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                         GET / LIST / DELETE                                   ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// GetKnowledgeBaseRequest — запрос на получение базы знаний.
+message GetKnowledgeBaseRequest {
+  // ID базы знаний.
+  string id = 1;
+}
+
+// ListKnowledgeBasesRequest — запрос на список баз знаний.
+//
+// Пример:
+// ```json
+// {
+//   "limit": 20,
+//   "offset": 0
+// }
+// ```
+message ListKnowledgeBasesRequest {
+  // Максимальное количество результатов.
+  // По умолчанию: 20, максимум: 100.
+  int32 limit = 1;
+
+  // Смещение для пагинации.
+  int32 offset = 2;
+}
+
+// ListKnowledgeBasesResponse — ответ со списком баз знаний.
+message ListKnowledgeBasesResponse {
+  // Список баз знаний пользователя.
+  // Отсортирован по created_at DESC.
+  repeated KnowledgeBase knowledge_bases = 1;
+
+  // Общее количество баз знаний (для пагинации).
+  int32 total = 2;
+}
+
+// DeleteKnowledgeBaseRequest — запрос на удаление базы знаний.
+message DeleteKnowledgeBaseRequest {
+  // ID базы знаний для удаления.
+  string id = 1;
+}
+
+// DeleteKnowledgeBaseResponse — ответ на удаление базы знаний.
+message DeleteKnowledgeBaseResponse {
+  // Флаг успешного удаления.
+  bool success = 1;
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                             ADD CHUNKS                                        ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// AddChunksRequest — запрос на добавление текстовых чанков.
+//
+// Пример:
+// ```json
+// {
+//   "knowledge_base_id": "kb-abc-123",
+//   "texts": [
+//     "First paragraph about product features...",
+//     "Second paragraph about pricing..."
+//   ],
+//   "metadata": {
+//     "source": "website",
+//     "category": "marketing"
+//   }
+// }
+// ```
+message AddChunksRequest {
+  // ID базы знаний.
+  string knowledge_base_id = 1;
+
+  // Тексты для добавления.
+  // Для каждого текста будет сгенерирован embedding.
+  // Рекомендуемый размер: 500-1500 символов на чанк.
+  repeated string texts = 2;
+
+  // Общая metadata для всех чанков.
+  // Используется для фильтрации при поиске.
+  // Типичные ключи: "source", "category", "document_id", "client_id"
+  map<string, string> metadata = 3;
+
+  // API ключ для embedding провайдера (BYOK).
+  // Обязателен для OpenRouter/OpenAI если не настроен на сервере.
+  string embedding_api_key = 4;
+}
+
+// AddChunksResponse — ответ на добавление чанков.
+message AddChunksResponse {
+  // Количество успешно добавленных чанков.
+  int32 chunks_added = 1;
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                          PROCESS DOCUMENT                                     ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// ProcessDocumentRequest — запрос на обработку документа.
+//
+// Документ должен быть предварительно загружен через POST /user/api/v1/file.
+//
+// Пример:
+// ```json
+// {
+//   "knowledge_base_id": "kb-abc-123",
+//   "file_id": "file-xyz-789",
+//   "chunking_config": {
+//     "chunk_size": 1000,
+//     "chunk_overlap": 200
+//   },
+//   "metadata": {
+//     "document_type": "manual",
+//     "version": "2.0"
+//   }
+// }
+// ```
+message ProcessDocumentRequest {
+  // ID базы знаний для добавления чанков.
+  string knowledge_base_id = 1;
+
+  // ID файла в MinIO хранилище.
+  // Файл должен быть загружен через endpoint загрузки файлов.
+  string file_id = 2;
+
+  // Настройки разбиения на чанки (опционально).
+  // Если не указано — используются дефолты.
+  ChunkingConfig chunking_config = 3;
+
+  // Дополнительная metadata для всех чанков из документа.
+  // Автоматически добавляется: "document_id", "filename", "file_type"
+  map<string, string> metadata = 4;
+
+  // API ключ для embedding провайдера (BYOK).
+  // Обязателен для OpenRouter/OpenAI если не настроен на сервере.
+  string embedding_api_key = 5;
+}
+
+// ChunkingConfig — настройки алгоритма chunking.
+//
+// Chunking разбивает документ на семантически осмысленные фрагменты.
+// Overlap обеспечивает сохранение контекста между чанками.
+message ChunkingConfig {
+  // Целевой размер чанка в символах.
+  // По умолчанию: 1000
+  // Рекомендуется: 500-1500 в зависимости от контента.
+  int32 chunk_size = 1;
+
+  // Перекрытие между чанками в символах.
+  // По умолчанию: 200
+  // Рекомендуется: 10-20% от chunk_size.
+  int32 chunk_overlap = 2;
+}
+
+// ProcessDocumentResponse — ответ на обработку документа.
+message ProcessDocumentResponse {
+  // Количество созданных чанков.
+  int32 chunks_added = 1;
+
+  // Общее количество извлечённых символов.
+  // Полезно для понимания объёма документа.
+  int32 total_characters = 2;
+
+  // Оригинальное имя файла.
+  string filename = 3;
+
+  // ID документа для reference.
+  // Можно использовать в metadata фильтрах для поиска по конкретному документу.
+  string document_id = 4;
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                               SEARCH                                          ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// SearchRequest — запрос на поиск по базе знаний.
+//
+// Пример семантического поиска:
+// ```json
+// {
+//   "knowledge_base_id": "kb-abc-123",
+//   "query": "How to configure two-factor authentication?",
+//   "mode": "SEARCH_MODE_VECTOR",
+//   "similarity_threshold": 0.7,
+//   "top_k": 5
+// }
+// ```
+//
+// Пример с фильтрами:
+// ```json
+// {
+//   "knowledge_base_id": "kb-abc-123",
+//   "query": "pricing information",
+//   "mode": "SEARCH_MODE_HYBRID",
+//   "top_k": 3,
+//   "filters": {
+//     "category": "sales",
+//     "client_id": "client-456"
+//   }
+// }
+// ```
+message SearchRequest {
+  // ID базы знаний для поиска.
+  string knowledge_base_id = 1;
+
+  // Поисковый запрос.
+  // Для него генерируется embedding и сравнивается с чанками.
+  string query = 2;
+
+  // Режим поиска.
+  // По умолчанию: SEARCH_MODE_VECTOR
+  SearchMode mode = 3;
+
+  // Минимальный порог similarity score (0.0 - 1.0).
+  // Результаты с score ниже порога отфильтровываются.
+  // По умолчанию: 0.0 (все результаты)
+  // Рекомендуется: 0.7 для качественных результатов.
+  float similarity_threshold = 4;
+
+  // Количество результатов для возврата.
+  // По умолчанию: 5
+  int32 top_k = 5;
+
+  // Фильтры по metadata.
+  // Все указанные фильтры применяются через AND.
+  // Пример: {"category": "docs", "client_id": "123"}
+  map<string, string> filters = 6;
+
+  // API ключ для embedding провайдера (BYOK).
+  // Используется для генерации embedding запроса.
+  string embedding_api_key = 7;
+}
+
+// SearchResponse — ответ с результатами поиска.
+message SearchResponse {
+  // Список результатов, отсортированных по score DESC.
+  repeated SearchResult results = 1;
+}
+
+// SearchResult — один результат поиска.
+message SearchResult {
+  // ID чанка.
+  string chunk_id = 1;
+
+  // Текстовое содержимое чанка.
+  string content = 2;
+
+  // Similarity score (0.0 - 1.0).
+  // Чем выше — тем более релевантен результат.
+  // 1.0 = идеальное совпадение.
+  float score = 3;
+
+  // Metadata чанка.
+  // Содержит данные, переданные при добавлении:
+  // source, category, document_id, и т.д.
+  map<string, string> metadata = 4;
+}

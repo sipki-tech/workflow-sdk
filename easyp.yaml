@@ -7,33 +7,21 @@ deps:
     ]
 generate:
     inputs:
-        - git_repo:
-            url: "github.com/sipki-tech/workflow"
-            sub_directory: "api"
-            out: "external"
+        - directory: api
     plugins:
         - remote: api.beta.easyp.tech/protocolbuffers/go
-          out: .
+          out: go/
           opts:
               paths: source_relative
         - remote: api.beta.easyp.tech/grpc/go
-          out: .
+          out: go/
           opts:
               paths: source_relative
               require_unimplemented_servers: false
-        - remote: api.beta.easyp.tech/grpc-ecosystem/gateway
-          out: .
-          opts:
-              paths: source_relative
-        - remote: api.beta.easyp.tech/grpc-ecosystem/openapiv2
-          out: .
-          opts:
-              simple_operation_ids: false
-              generate_unbound_methods: false
-        - remote: api.beta.easyp.tech/bufbuild/validate-go
-          out: .
-          opts:
-              paths: source_relative
+        - remote: api.beta.easyp.tech/protocolbuffers/python
+          out: python/
+        - remote: api.beta.easyp.tech/grpc/python
+          out: python/
 
 lint:
     use:

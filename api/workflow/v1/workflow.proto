@@ -1,0 +1,1107 @@
+syntax = "proto3";
+
+package api.workflow.v1;
+
+option go_package = "github.com/sipki-tech/sipki-workflow/api/workflow/v1;pb";
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                              WORKFLOW DEFINITION                              ║
+// ║                                                                                ║
+// ║  Workflow — это визуальный граф узлов (nodes), образующий DAG (направленный   ║
+// ║  ациклический граф). Каждый узел выполняет определённую операцию и может      ║
+// ║  передавать данные следующим узлам через переменные состояния.                ║
+// ║                                                                                ║
+// ║  Основные концепции:                                                          ║
+// ║  • BYOK (Bring Your Own Key) — клиент предоставляет свои API ключи            ║
+// ║  • Template Variables — {{variable}} подставляются в runtime                  ║
+// ║  • System Variables — sys.* автоматически устанавливаются движком             ║
+// ║  • Streaming Events — события передаются через callback в реальном времени    ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// Workflow представляет полное определение графа workflow.
+// Содержит коллекцию узлов, соединённых через next_node_ids.
+//
+// Пример JSON:
+// ```json
+// {
+//   "id": "sales-agent",
+//   "name": "Sales Agent Workflow",
+//   "nodes": {
+//     "classifier": { "llm": {...}, "next_node_ids": ["router"] },
+//     "router": { "switch": {...} },
+//     "answer": { "answer": {"content": "{{response}}"} }
+//   }
+// }
+// ```
+message Workflow {
+  // Уникальный идентификатор workflow.
+  // Используется для логирования, трейсинга и связи с conversations.
+  string id = 1;
+
+  // Человекочитаемое название workflow.
+  // Отображается в UI и логах.
+  string name = 2;
+
+  // Определение входных параметров workflow.
+  // Позволяет задать обязательные и опциональные параметры с дефолтами.
+  WorkflowInput input = 3;
+
+  // Все узлы workflow, индексированные по уникальному node_id.
+  // Ключ карты — это ID узла, который используется в next_node_ids.
+  // Первый узел в алфавитном порядке считается точкой входа (или можно явно указать).
+  map<string, Node> nodes = 4;
+}
+
+// WorkflowInput определяет ожидаемые входные параметры для выполнения workflow.
+// Используется для валидации и документирования API.
+message WorkflowInput {
+  // Список параметров, которые можно передать в workflow.
+  repeated InputParameter parameters = 1;
+}
+
+// InputParameter определяет один входной параметр.
+// Параметры доступны в workflow как переменные через {{parameter_name}}.
+message InputParameter {
+  // Имя параметра, например "api_key", "user_id".
+  // Должно быть уникальным в рамках workflow.
+  string name = 1;
+
+  // Подсказка типа: "string", "number", "boolean", "json".
+  // Используется для валидации и UI.
+  string type = 2;
+
+  // Является ли параметр обязательным.
+  // Если true и параметр не передан — ошибка валидации.
+  bool required = 3;
+
+  // Значение по умолчанию, если параметр не передан.
+  // Игнорируется если required = true.
+  string default_value = 4;
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                                    NODE                                       ║
+// ║                                                                                ║
+// ║  Node — это единица выполнения в графе workflow.                              ║
+// ║  Каждый узел имеет уникальный ID, опциональные следующие узлы и конфигурацию. ║
+// ║                                                                                ║
+// ║  Типы узлов (10 типов):                                                       ║
+// ║  • answer       — вернуть ответ пользователю                                  ║
+// ║  • llm          — вызвать языковую модель                                     ║
+// ║  • retrieval    — поиск в KB / Web / API                                      ║
+// ║  • http_request — HTTP запрос к внешнему API                                  ║
+// ║  • switch       — условное ветвление                                          ║
+// ║  • summary      — суммаризировать диалог/переменную                           ║
+// ║  • conversation — создать новый диалог                                        ║
+// ║  • loop         — цикл (итерация или while)                                   ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// Node представляет один узел выполнения в графе workflow.
+// Каждый узел имеет уникальный ID, список следующих узлов и конфигурацию типа.
+message Node {
+  // Уникальный идентификатор узла в рамках workflow.
+  // Используется в next_node_ids других узлов и в событиях стриминга.
+  string id = 1;
+
+  // ID узлов, которые выполняются после этого узла.
+  // Пустой список означает конец ветки выполнения.
+  // SwitchNode может переопределить это через NextOverride.
+  repeated string next_node_ids = 2;
+
+  // Конфигурация узла — должен быть установлен ровно один тип.
+  // Определяет, что именно делает этот узел.
+  oneof config {
+    // Вернуть ответ пользователю (финальный узел цепочки).
+    AnswerConfig answer = 10;
+
+    // Вызвать языковую модель (OpenAI, Groq, Anthropic и др.).
+    LLMConfig llm = 11;
+
+    // Поиск данных в Knowledge Base, Web или API.
+    RetrievalConfig retrieval = 12;
+
+    // Выполнить HTTP запрос к внешнему API.
+    HTTPRequestConfig http_request = 13;
+
+    // Условное ветвление (switch-case паттерн).
+    SwitchConfig switch = 14;
+
+    // reserved 15: was auto_memory (AutoMemoryConfig) — removed, see docs/backlog/automemory.md
+
+    // Суммаризация диалога или переменной.
+    SummaryConfig summary = 16;
+
+    // Создание нового диалога с переносом контекста.
+    ConversationConfig conversation = 17;
+
+    // Цикл — итерация по списку или повторение до условия.
+    LoopConfig loop = 18;
+
+    // Выход из текущего цикла (break).
+    BreakConfig break = 19;
+
+    // Установка переменных без вызова LLM.
+    SetVariableConfig set_variable = 20;
+  }
+}
+
+// NodeType — перечисление для идентификации типа узла в StreamEvent.
+// Используется в событиях NodeStarted для UI отображения.
+enum NodeType {
+  NODE_TYPE_NONE = 0;
+  NODE_TYPE_ANSWER = 1;
+  NODE_TYPE_LLM = 2;
+  NODE_TYPE_RETRIEVAL = 3;
+  NODE_TYPE_HTTP_REQUEST = 4;
+  NODE_TYPE_SWITCH = 5;
+  reserved 6; // was NODE_TYPE_AUTO_MEMORY — removed, see docs/backlog/automemory.md
+  NODE_TYPE_SUMMARY = 7;
+  NODE_TYPE_CONVERSATION = 8;
+  NODE_TYPE_LOOP = 9;
+  NODE_TYPE_BREAK = 10;
+  NODE_TYPE_SET_VARIABLE = 11;
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                            ANSWER NODE                                        ║
+// ║                                                                                ║
+// ║  AnswerNode возвращает ответ пользователю.                                    ║
+// ║  Это единственный узел, который записывает сообщение в историю диалога.       ║
+// ║  Поддерживает шаблонные переменные для динамического контента.                ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// AnswerConfig возвращает ответ пользователю.
+// Поддерживает шаблонные переменные: {{llm_output}}, {{summary}} и т.д.
+//
+// Пример:
+// ```yaml
+// answer:
+//   content: "{{llm_response}}"
+// ```
+//
+// Пример со статическим текстом:
+// ```yaml
+// answer:
+//   content: "Спасибо за обращение! Ваш запрос обработан."
+// ```
+message AnswerConfig {
+  // Контент ответа с поддержкой шаблонов.
+  // {{variable}} будет заменён на значение переменной из state.
+  // Может быть статическим текстом или шаблоном.
+  string content = 1;
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                              LLM NODE                                         ║
+// ║                                                                                ║
+// ║  LLMNode вызывает языковую модель с паттерном BYOK.                           ║
+// ║  Клиент предоставляет свои API credentials в workflow config.                 ║
+// ║                                                                                ║
+// ║  Поддерживаемые провайдеры:                                                   ║
+// ║  • openai    — GPT-4o, GPT-4o-mini, GPT-3.5-turbo                             ║
+// ║  • groq      — llama-3.3-70b-versatile, llama-4-scout                         ║
+// ║  • anthropic — Claude 3 (планируется)                                         ║
+// ║  • ollama    — локальные модели (планируется)                                 ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// LLMConfig вызывает языковую модель с BYOK (Bring Your Own Key) паттерном.
+// Клиент предоставляет свои API credentials.
+//
+// Пример:
+// ```yaml
+// llm:
+//   provider: "openai"
+//   model: "gpt-4o"
+//   api_key: "{{openai_api_key}}"
+//   system_prompt: "You are a helpful sales assistant."
+//   user_prompt: "User asked: {{user_message}}\n\nContext: {{kb_results}}"
+//   temperature: 0.7
+//   max_tokens: 1000
+//   output_variable: "llm_response"
+// ```
+//
+// Пример с Groq:
+// ```yaml
+// llm:
+//   provider: "groq"
+//   model: "llama-3.3-70b-versatile"
+//   api_key: "{{groq_api_key}}"
+//   system_prompt: "Classify user intent: buy, support, other"
+//   user_prompt: "{{user_message}}"
+//   output_variable: "intent"
+// ```
+message LLMConfig {
+  // Провайдер LLM: "openai", "groq", "anthropic", "ollama".
+  // Определяет, какой API endpoint использовать.
+  string provider = 1;
+
+  // Название модели: "gpt-4o", "gpt-4o-mini", "llama-3.3-70b-versatile".
+  // Должна быть доступна у выбранного провайдера.
+  string model = 2;
+
+  // API ключ для провайдера.
+  // Поддерживает шаблоны: "{{api_key}}" для передачи из переменных.
+  // BYOK: клиент предоставляет свой ключ.
+  string api_key = 3;
+
+  // Базовый URL для самостоятельно развёрнутых моделей (опционально).
+  // Например, для Ollama: "http://localhost:11434/v1"
+  string base_url = 4;
+
+  // Системный промпт — задаёт роль и поведение модели.
+  // Поддерживает шаблонные переменные.
+  string system_prompt = 5;
+
+  // Пользовательский промпт — основной запрос к модели.
+  // Обычно включает {{user_message}} и контекст из других узлов.
+  string user_prompt = 6;
+
+  // Температура генерации (0.0 - 2.0).
+  // 0.0 = детерминированный, 1.0 = креативный.
+  // По умолчанию: 0.7
+  float temperature = 7;
+
+  // Максимальное количество токенов в ответе.
+  // 0 = использовать дефолт провайдера.
+  int32 max_tokens = 8;
+
+  // Имя переменной для сохранения результата.
+  // Результат будет доступен как {{output_variable}} в следующих узлах.
+  string output_variable = 9;
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                           RETRIEVAL NODE                                      ║
+// ║                                                                                ║
+// ║  RetrievalNode извлекает данные из различных источников:                      ║
+// ║  • Knowledge Base — векторный поиск по базе знаний (pgvector)                 ║
+// ║  • Web Search — поиск в интернете (Tavily, Brave)                             ║
+// ║  • API — GET запрос к внешнему API                                            ║
+// ║                                                                                ║
+// ║  Опционально может использовать LLM для рефайнмента результатов.              ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// RetrievalConfig извлекает данные из Knowledge Base, Web Search или API.
+// Использует oneof для взаимоисключающих типов источников.
+//
+// Пример (Knowledge Base):
+// ```yaml
+// retrieval:
+//   query: "{{user_message}}"
+//   top_k: 5
+//   output_variable: "kb_context"
+//   knowledge_base:
+//     knowledge_base_id: "product-docs-kb"
+//     mode: SEARCH_MODE_HYBRID
+//     similarity_threshold: 0.7
+// ```
+//
+// Пример (Web Search с BYOK):
+// ```yaml
+// retrieval:
+//   query: "latest news about {{topic}}"
+//   top_k: 5
+//   output_variable: "web_results"
+//   web_search:
+//     provider: "tavily"
+//     api_key: "{{tavily_api_key}}"
+// ```
+//
+// Пример (API):
+// ```yaml
+// retrieval:
+//   query: ""
+//   output_variable: "api_data"
+//   api:
+//     url: "https://api.example.com/products?category={{category}}"
+//     headers:
+//       Authorization: "Bearer {{api_token}}"
+// ```
+message RetrievalConfig {
+  // Поисковый запрос с поддержкой шаблонов.
+  // Для API source может быть пустым.
+  string query = 1;
+
+  // Количество результатов для возврата.
+  // По умолчанию: 5
+  int32 top_k = 2;
+
+  // Имя переменной для сохранения результатов.
+  // Результаты сохраняются как отформатированная строка.
+  string output_variable = 3;
+
+  // Источник данных — должен быть установлен ровно один.
+  oneof source {
+    // Поиск по внутренней базе знаний (pgvector).
+    KnowledgeBaseSource knowledge_base = 10;
+
+    // Поиск в интернете (Tavily, Brave).
+    WebSearchSource web_search = 11;
+
+    // GET запрос к внешнему API.
+    APISource api = 12;
+  }
+
+  // Опциональный reranker для переупорядочивания результатов по релевантности.
+  // Использует cross-encoder модель (Cohere, Jina) для точного scoring.
+  // Pipeline: Source → Reranker(top_n) → Refiner(optional)
+  RerankerConfig reranker = 21;
+
+  // Опциональный LLM для рефайнмента результатов.
+  // Полезно для суммаризации или фильтрации нерелевантных результатов.
+  LLMRefinerConfig refiner = 20;
+}
+
+// KnowledgeBaseSource — поиск по внутренней базе знаний.
+// Использует pgvector для векторного similarity search.
+//
+// Режимы поиска:
+// • VECTOR  — семантический поиск по embeddings
+// • KEYWORD — традиционный полнотекстовый поиск
+// • HYBRID  — комбинация vector + keyword (рекомендуется)
+message KnowledgeBaseSource {
+  // ID базы знаний для поиска.
+  // Должна существовать и принадлежать owner_id.
+  string knowledge_base_id = 1;
+
+  // reserved 2: was smart_routing — removed, not implemented
+  reserved 2;
+
+  // Режим поиска: vector, keyword, hybrid.
+  // По умолчанию: SEARCH_MODE_VECTOR
+  SearchMode mode = 3;
+
+  // Минимальный порог similarity score (0.0 - 1.0).
+  // Результаты с score ниже порога отфильтровываются.
+  // По умолчанию: 0.0 (все результаты)
+  float similarity_threshold = 4;
+
+  // Фильтры по metadata чанков.
+  // Например: {"category": "electronics", "client_id": "{{sys.client_id}}"}
+  map<string, string> filters = 5;
+
+  // ═══ Embedding BYOK (опционально, переопределяет настройки KB) ═══
+
+  // Провайдер embedding: "openai", "ollama", "openrouter".
+  // Если не указан — используется провайдер из KB.
+  string embedding_provider = 10;
+
+  // Модель embedding: "text-embedding-3-small", "nomic-embed-text".
+  // ВАЖНО: dimension модели должна совпадать с KB!
+  string embedding_model = 11;
+
+  // API ключ для embedding провайдера (BYOK).
+  // Поддерживает шаблоны: "{{openai_api_key}}"
+  string embedding_api_key = 12;
+
+  // Base URL для кастомных endpoint (Ollama, self-hosted).
+  // Пример: "http://localhost:11434"
+  string embedding_base_url = 13;
+}
+
+// WebSearchSource — поиск в интернете через внешние провайдеры.
+// BYOK: клиент предоставляет свой API ключ.
+//
+// Поддерживаемые провайдеры:
+// • tavily — оптимизирован для LLM, возвращает чистый контент
+// • brave  — privacy-focused поисковый API
+message WebSearchSource {
+  // Провайдер поиска: "tavily", "brave".
+  string provider = 1;
+
+  // API ключ провайдера (BYOK).
+  // Поддерживает шаблоны: "{{tavily_api_key}}"
+  string api_key = 2;
+}
+
+// APISource — GET запрос к внешнему read-only API.
+// Используется для получения данных из таблиц, Notion, CRM и т.д.
+message APISource {
+  // URL API с поддержкой шаблонов.
+  // Пример: "https://api.notion.com/v1/pages/{{page_id}}"
+  string url = 1;
+
+  // HTTP заголовки запроса.
+  // Пример: {"Authorization": "Bearer {{api_token}}", "Notion-Version": "2022-06-28"}
+  map<string, string> headers = 2;
+
+  // JSONPath для извлечения данных из ответа (опционально).
+  // Пример: "$.data.items" — извлечёт массив items из data.
+  // Если не указан — используется весь ответ.
+  string response_path = 3;
+}
+
+// RerankerConfig — опциональный reranker для переупорядочивания результатов.
+// Использует cross-encoder модель для точного scoring каждой пары (query, document).
+// Значительно повышает precision по сравнению с начальным vector/keyword поиском.
+//
+// Поддерживаемые провайдеры:
+// • cohere — Cohere Rerank API (rerank-v3.5)
+// • jina   — Jina Reranker API (jina-reranker-v2)
+//
+// Пример:
+// ```json
+// {
+//   "provider": "cohere",
+//   "model": "rerank-v3.5",
+//   "api_key": "{{cohere_api_key}}",
+//   "top_n": 5
+// }
+// ```
+message RerankerConfig {
+  // Провайдер reranker: "cohere", "jina".
+  string provider = 1;
+
+  // Модель: "rerank-v3.5", "jina-reranker-v2".
+  string model = 2;
+
+  // API ключ (BYOK).
+  // Поддерживает шаблоны: "{{cohere_api_key}}"
+  string api_key = 3;
+
+  // Количество результатов после reranking.
+  // По умолчанию: 5
+  int32 top_n = 4;
+}
+
+// LLMRefinerConfig — опциональный LLM для рефайнмента результатов retrieval.
+// Используется для суммаризации, фильтрации или переформулирования.
+message LLMRefinerConfig {
+  // Провайдер LLM: "openai", "groq".
+  // Рекомендуется использовать дешёвую модель (gpt-4o-mini).
+  string provider = 1;
+
+  // Модель: "gpt-4o-mini", "llama-3.3-70b-versatile".
+  string model = 2;
+
+  // API ключ (BYOK).
+  string api_key = 3;
+
+  // Промпт для рефайнмента.
+  // Доступны переменные: {{query}}, {{context}} (результаты поиска).
+  // Пример: "Extract relevant information about {{query}} from:\n{{context}}"
+  string prompt = 4;
+}
+
+// SearchMode определяет алгоритм поиска в Knowledge Base.
+enum SearchMode {
+  // Не указан — используется VECTOR по умолчанию.
+  SEARCH_MODE_NONE = 0;
+
+  // Векторный семантический поиск по embeddings.
+  // Находит контекстуально похожие документы.
+  SEARCH_MODE_VECTOR = 1;
+
+  // Традиционный полнотекстовый поиск по ключевым словам.
+  // Точное совпадение терминов.
+  SEARCH_MODE_KEYWORD = 2;
+
+  // Гибридный поиск: комбинация vector + keyword.
+  // Рекомендуется для большинства случаев.
+  SEARCH_MODE_HYBRID = 3;
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                            SWITCH NODE                                        ║
+// ║                                                                                ║
+// ║  SwitchNode обеспечивает условное ветвление (switch-case паттерн).            ║
+// ║                                                                                ║
+// ║  Логика условий (DNF — Disjunctive Normal Form):                              ║
+// ║  • OR между condition_groups                                                  ║
+// ║  • AND внутри каждой group                                                    ║
+// ║                                                                                ║
+// ║  Пример: (A AND B) OR (C AND D) OR E                                          ║
+// ║  groups: [[A,B], [C,D], [E]]                                                  ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// SwitchConfig обеспечивает условное ветвление с множественными case'ами.
+//
+// Логика: OR между condition_groups, AND внутри каждой group (DNF).
+// Cases проверяются по порядку, первое совпадение выигрывает.
+//
+// Пример:
+// ```yaml
+// switch:
+//   cases:
+//     - condition_groups:
+//         - conditions:
+//             - variable: "intent"
+//               operator: CONDITION_OPERATOR_CONTAINS
+//               value: "buy"
+//       next_node_id: "sales_flow"
+//     - condition_groups:
+//         - conditions:
+//             - variable: "intent"
+//               operator: CONDITION_OPERATOR_CONTAINS
+//               value: "support"
+//       next_node_id: "support_flow"
+//   default_node_id: "general_flow"
+// ```
+//
+// Пример с несколькими условиями (AND):
+// ```yaml
+// switch:
+//   cases:
+//     - condition_groups:
+//         - conditions:
+//             - variable: "is_premium"
+//               operator: CONDITION_OPERATOR_IS_TRUE
+//             - variable: "intent"
+//               operator: CONDITION_OPERATOR_EQUALS
+//               value: "urgent"
+//       next_node_id: "priority_queue"
+// ```
+message SwitchConfig {
+  // Список case'ов, проверяются по порядку.
+  // Первый case, условия которого истинны, выигрывает.
+  repeated SwitchCase cases = 1;
+
+  // ID узла по умолчанию, если ни один case не сработал.
+  // Если не указан и ни один case не сработал — выполнение продолжается по next_node_ids.
+  optional string default_node_id = 2;
+}
+
+// SwitchCase представляет один case с условиями и целевым узлом.
+message SwitchCase {
+  // Группы условий, объединённые OR.
+  // Если хотя бы одна группа истинна — case срабатывает.
+  repeated ConditionGroup condition_groups = 1;
+
+  // ID узла для выполнения, если case сработал.
+  // Переопределяет next_node_ids текущего узла.
+  string next_node_id = 2;
+}
+
+// ConditionGroup — набор условий, объединённых AND.
+// Все условия в группе должны быть истинны.
+message ConditionGroup {
+  // Условия, объединённые логическим AND.
+  repeated Condition conditions = 1;
+}
+
+// Condition — одно условие для сравнения переменной со значением.
+message Condition {
+  // Имя переменной для проверки.
+  // Поддерживает системные переменные: "sys.client_id", "sys.conversation_id".
+  // Пример: "intent", "user_type", "sys.client_id"
+  string variable = 1;
+
+  // Оператор сравнения.
+  // См. ConditionOperator для полного списка.
+  ConditionOperator operator = 2;
+
+  // Значение для бинарных операторов (equals, contains и т.д.).
+  // Поддерживает шаблоны: "{{expected_value}}"
+  string value = 3;
+
+  // Значения для операторов in/not_in.
+  // Пример: ["buy", "purchase", "order"]
+  repeated string values = 4;
+
+  // Регистронезависимое сравнение строк.
+  // По умолчанию: false (регистрозависимое)
+  bool case_insensitive = 5;
+}
+
+// ConditionOperator определяет все доступные операторы сравнения.
+// Организованы по категориям для удобства.
+enum ConditionOperator {
+  // Не указан — ошибка валидации.
+  CONDITION_OPERATOR_UNSPECIFIED = 0;
+
+  // ════════════════════════════════════════════════════════════════════════════
+  // Строковые операторы (1-7)
+  // ════════════════════════════════════════════════════════════════════════════
+
+  // Точное совпадение строки.
+  // "hello" EQUALS "hello" → true
+  CONDITION_OPERATOR_EQUALS = 1;
+
+  // Строки не равны.
+  // "hello" NOT_EQUALS "world" → true
+  CONDITION_OPERATOR_NOT_EQUALS = 2;
+
+  // Содержит подстроку.
+  // "hello world" CONTAINS "world" → true
+  CONDITION_OPERATOR_CONTAINS = 3;
+
+  // Не содержит подстроку.
+  // "hello world" NOT_CONTAINS "foo" → true
+  CONDITION_OPERATOR_NOT_CONTAINS = 4;
+
+  // Начинается с префикса.
+  // "hello world" STARTS_WITH "hello" → true
+  CONDITION_OPERATOR_STARTS_WITH = 5;
+
+  // Заканчивается суффиксом.
+  // "hello world" ENDS_WITH "world" → true
+  CONDITION_OPERATOR_ENDS_WITH = 6;
+
+  // Совпадает с регулярным выражением.
+  // "user@example.com" MATCHES "^[a-z]+@" → true
+  CONDITION_OPERATOR_MATCHES = 7;
+
+  // ════════════════════════════════════════════════════════════════════════════
+  // Унарные операторы (8-9)
+  // ════════════════════════════════════════════════════════════════════════════
+
+  // Проверка на пустую строку.
+  // "" IS_EMPTY → true
+  CONDITION_OPERATOR_IS_EMPTY = 8;
+
+  // Проверка на непустую строку.
+  // "hello" IS_NOT_EMPTY → true
+  CONDITION_OPERATOR_IS_NOT_EMPTY = 9;
+
+  // ════════════════════════════════════════════════════════════════════════════
+  // Числовые операторы (10-14)
+  // ════════════════════════════════════════════════════════════════════════════
+
+  // Числовое равенство.
+  // "42" NUMERIC_EQUALS "42" → true
+  // "42.0" NUMERIC_EQUALS "42" → true
+  CONDITION_OPERATOR_NUMERIC_EQUALS = 10;
+
+  // Больше чем.
+  // "100" GREATER "50" → true
+  CONDITION_OPERATOR_GREATER = 11;
+
+  // Меньше чем.
+  // "25" LESS "50" → true
+  CONDITION_OPERATOR_LESS = 12;
+
+  // Больше или равно.
+  // "100" GREATER_EQ "100" → true
+  CONDITION_OPERATOR_GREATER_EQ = 13;
+
+  // Меньше или равно.
+  // "50" LESS_EQ "100" → true
+  CONDITION_OPERATOR_LESS_EQ = 14;
+
+  // ════════════════════════════════════════════════════════════════════════════
+  // Булевы операторы (15-16)
+  // ════════════════════════════════════════════════════════════════════════════
+
+  // Проверка на "true" (регистронезависимо).
+  // "true", "True", "TRUE" IS_TRUE → true
+  // "1" IS_TRUE → true
+  CONDITION_OPERATOR_IS_TRUE = 15;
+
+  // Проверка на "false" (регистронезависимо).
+  // "false", "False", "FALSE" IS_FALSE → true
+  // "0" IS_FALSE → true
+  CONDITION_OPERATOR_IS_FALSE = 16;
+
+  // ════════════════════════════════════════════════════════════════════════════
+  // Операторы множеств (17-18)
+  // ════════════════════════════════════════════════════════════════════════════
+
+  // Значение входит в список.
+  // "buy" IN ["buy", "purchase", "order"] → true
+  CONDITION_OPERATOR_IN = 17;
+
+  // Значение не входит в список.
+  // "cancel" NOT_IN ["buy", "purchase"] → true
+  CONDITION_OPERATOR_NOT_IN = 18;
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                          HTTP REQUEST NODE                                    ║
+// ║                                                                                ║
+// ║  HTTPRequestNode выполняет HTTP запросы к внешним API.                        ║
+// ║  Поддерживает все HTTP методы, кастомные заголовки и тело запроса.            ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// HTTPRequestConfig выполняет внешние HTTP запросы.
+// Поддерживает все HTTP методы, заголовки и тело с шаблонами.
+//
+// Пример GET:
+// ```yaml
+// http_request:
+//   url: "https://api.example.com/users/{{user_id}}"
+//   method: "GET"
+//   headers:
+//     Authorization: "Bearer {{api_token}}"
+//   timeout_ms: 5000
+//   output_variable: "user_data"
+// ```
+//
+// Пример POST:
+// ```yaml
+// http_request:
+//   url: "https://api.example.com/orders"
+//   method: "POST"
+//   headers:
+//     Authorization: "Bearer {{api_token}}"
+//     Content-Type: "application/json"
+//   body: '{"client_id": "{{sys.client_id}}", "items": {{cart_items}}}'
+//   timeout_ms: 10000
+//   output_variable: "order_response"
+// ```
+message HTTPRequestConfig {
+  // URL запроса с поддержкой шаблонов.
+  // Пример: "https://api.example.com/users/{{user_id}}"
+  string url = 1;
+
+  // HTTP метод: "GET", "POST", "PUT", "DELETE", "PATCH".
+  // По умолчанию: "GET"
+  string method = 2;
+
+  // HTTP заголовки запроса.
+  // Поддерживают шаблоны в значениях.
+  map<string, string> headers = 3;
+
+  // Тело запроса с поддержкой шаблонов.
+  // Используется для POST, PUT, PATCH.
+  string body = 4;
+
+  // Таймаут запроса в миллисекундах.
+  // По умолчанию: 30000 (30 секунд)
+  int32 timeout_ms = 5;
+
+  // Имя переменной для сохранения ответа.
+  // Ответ сохраняется как строка (JSON или текст).
+  string output_variable = 6;
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                           SUMMARY NODE                                        ║
+// ║                                                                                ║
+// ║  SummaryNode суммаризирует диалог или переменную с помощью LLM.               ║
+// ║                                                                                ║
+// ║  Use cases:                                                                   ║
+// ║  • Сжатие длинного диалога перед передачей в classifier                       ║
+// ║  • Суммаризация результатов RAG перед использованием в промпте               ║
+// ║  • Создание контекста для нового диалога                                     ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// SummaryConfig суммаризирует диалог или переменную с помощью LLM.
+// Использует oneof для взаимоисключающих типов источников.
+//
+// Пример (суммаризация диалога):
+// ```yaml
+// summary:
+//   conversation: {}
+//   output_variable: "dialog_summary"
+//   provider: "openai"
+//   model: "gpt-4o-mini"
+//   api_key: "{{openai_api_key}}"
+//   prompt: "Summarize the key points of this conversation in 2-3 sentences."
+// ```
+//
+// Пример (суммаризация переменной):
+// ```yaml
+// summary:
+//   variable:
+//     variable_name: "long_document"
+//   output_variable: "document_summary"
+//   provider: "groq"
+//   model: "llama-3.3-70b-versatile"
+//   api_key: "{{groq_api_key}}"
+//   prompt: "Create a concise summary of this document."
+// ```
+message SummaryConfig {
+  // Источник данных для суммаризации (ровно один).
+  oneof source {
+    // Суммаризировать всю историю диалога.
+    ConversationSource conversation = 1;
+
+    // Суммаризировать содержимое переменной.
+    VariableSource variable = 2;
+  }
+
+  // Имя переменной для сохранения summary.
+  string output_variable = 3;
+
+  // Провайдер LLM: "openai", "groq".
+  // Рекомендуется дешёвая модель (gpt-4o-mini).
+  string provider = 4;
+
+  // Модель: "gpt-4o-mini", "llama-3.3-70b-versatile".
+  string model = 5;
+
+  // API ключ (BYOK).
+  string api_key = 6;
+
+  // Промпт для суммаризации.
+  // Пример: "Summarize this conversation, focusing on user intent and key decisions."
+  string prompt = 7;
+}
+
+// ConversationSource указывает на суммаризацию всей истории диалога.
+// Пустое сообщение — параметры не требуются.
+message ConversationSource {}
+
+// VariableSource указывает на суммаризацию содержимого переменной.
+message VariableSource {
+  // Имя переменной для суммаризации.
+  // Пример: "long_document", "kb_results"
+  string variable_name = 1;
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                         CONVERSATION NODE                                     ║
+// ║                                                                                ║
+// ║  ConversationNode создаёт новый диалог с заданными начальными переменными.    ║
+// ║                                                                                ║
+// ║  Use cases:                                                                   ║
+// ║  • Ротация диалога с сохранением контекста (после суммаризации)               ║
+// ║  • Начало нового диалога с переносом состояния пользователя                  ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// ConversationConfig создаёт новый диалог с заданными начальными переменными.
+// Полезно для ротации диалога с сохранением контекста.
+//
+// Пример:
+// ```yaml
+// conversation:
+//   variables:
+//     previous_summary: "{{dialog_summary}}"
+//     user_name: "{{extracted_name}}"
+//     user_preferences: "{{user_prefs}}"
+// ```
+//
+// Типичный сценарий:
+// 1. SummaryNode → суммаризует текущий диалог
+// 2. ConversationNode → создаёт новый диалог с summary в переменных
+// 3. Новый диалог начинается с чистой историей, но с контекстом
+message ConversationConfig {
+  // Начальные переменные для нового диалога.
+  // Ключ — имя переменной, значение — шаблон или статика.
+  // Пример: {"previous_summary": "{{dialog_summary}}", "user_name": "{{name}}"}
+  map<string, string> variables = 1;
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                             LOOP NODE                                         ║
+// ║                                                                                ║
+// ║  LoopNode предоставляет итерацию по списку или повторение до условия.         ║
+// ║                                                                                ║
+// ║  Два режима (oneof):                                                          ║
+// ║  • iteration — for-each по JSON массиву                                       ║
+// ║  • while     — повторение пока условие не станет true                         ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// LoopConfig предоставляет итерацию по списку или повторение до условия.
+// Использует oneof для взаимоисключающих режимов.
+//
+// Пример (итерация по списку):
+// ```yaml
+// loop:
+//   iteration:
+//     source_variable: "documents"
+//     current_item_variable: "doc"
+//   max_iterations: 100
+//   index_variable: "i"
+//   output_variable: "processed_docs"
+//   body_node_ids: ["process_doc", "save_result"]
+// ```
+//
+// Пример (while — повторение до условия):
+// ```yaml
+// loop:
+//   while:
+//     exit_condition: "{{is_complete}} == true"
+//   max_iterations: 10
+//   index_variable: "attempt"
+//   body_node_ids: ["refine_answer", "check_quality"]
+// ```
+message LoopConfig {
+  // Режим цикла (ровно один).
+  oneof mode {
+    // For-each итерация по JSON массиву.
+    IterationMode iteration = 1;
+
+    // Повторение пока условие не станет true.
+    WhileMode while = 2;
+  }
+
+  // Максимальное количество итераций (защита от бесконечных циклов).
+  // По умолчанию: 100
+  int32 max_iterations = 5;
+
+  // Имя переменной для текущего индекса итерации.
+  // Пример: "loop_index", "i"
+  string index_variable = 6;
+
+  // DEPRECATED: используй body_graph вместо этого.
+  // Имя переменной для сбора результатов всех итераций.
+  // Результаты собираются в JSON массив.
+  string output_variable = 7 [deprecated = true];
+
+  // DEPRECATED: используй body_graph вместо этого.
+  // ID узлов тела цикла — подграф для выполнения в каждой итерации.
+  // Узлы выполняются последовательно в указанном порядке.
+  repeated string body_node_ids = 10 [deprecated = true];
+
+  // NEW: Вложенный граф для выполнения на каждой итерации.
+  // Заменяет body_node_ids, позволяя полноценную вложенную логику.
+  Workflow body_graph = 11;
+
+  // NEW: Конфигурация сбора результатов итераций (Reducer).
+  // Позволяет накапливать результаты с различными операциями.
+  ReducerConfig reducer = 12;
+}
+
+// IterationMode — итерация по JSON массиву (for-each паттерн).
+message IterationMode {
+  // Имя переменной, содержащей JSON массив.
+  // Пример: "documents", где documents = ["doc1", "doc2", "doc3"]
+  string source_variable = 1;
+
+  // Имя переменной для текущего элемента в итерации.
+  // В каждой итерации содержит текущий элемент массива.
+  string current_item_variable = 2;
+}
+
+// WhileMode — повторение пока условие выхода не станет true.
+message WhileMode {
+  // Условие выхода из цикла.
+  // Цикл продолжается, пока условие = false.
+  // Пример: "{{is_done}} == true", "{{quality_score}} >= 0.9"
+  string exit_condition = 1;
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                            REDUCER CONFIG                                     ║
+// ║                                                                                ║
+// ║  ReducerConfig определяет как собирать результаты итераций цикла.             ║
+// ║  Поддерживает различные операции: append, flatten, merge, deep_merge.         ║
+// ║                                                                                ║
+// ║  Пример использования:                                                        ║
+// ║  • Search Agent: собрать все результаты поиска в один массив (flatten)        ║
+// ║  • Deep Research: накопить факты с дедупликацией (merge)                      ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// ReducerConfig — конфигурация сбора результатов итераций.
+//
+// Пример YAML:
+// ```yaml
+// reducer:
+//   init_value: "[]"
+//   accumulator_variable: "all_results"
+//   collect_from: "iteration_result"
+//   operation: REDUCE_OPERATION_FLATTEN
+//   output_variable: "final_results"
+// ```
+message ReducerConfig {
+  // Начальное значение аккумулятора (JSON string).
+  // Примеры: "[]" для массива, "{}" для объекта, "0" для числа.
+  string init_value = 1;
+
+  // Имя переменной аккумулятора, доступной внутри body_graph.
+  // Body nodes могут читать текущее состояние через {{accumulator_variable}}.
+  // Полезно для LLM: видеть уже собранные данные для дедупликации.
+  string accumulator_variable = 2;
+
+  // Имя переменной, из которой брать результат после каждой итерации.
+  // Эта переменная должна быть установлена внутри body_graph.
+  string collect_from = 3;
+
+  // Операция для комбинирования результатов.
+  ReduceOperation operation = 4;
+
+  // Имя переменной для сохранения финального результата после цикла.
+  string output_variable = 5;
+
+  // Опционально: условие для пропуска итерации (не добавлять в результат).
+  // Если условие true — результат этой итерации пропускается.
+  Condition skip_condition = 6;
+}
+
+// ReduceOperation — операция для комбинирования результатов итераций.
+enum ReduceOperation {
+  REDUCE_OPERATION_UNSPECIFIED = 0;
+
+  // Добавить элемент в массив: [a, b] + c → [a, b, c]
+  // Используй когда каждая итерация возвращает один элемент.
+  REDUCE_OPERATION_APPEND = 1;
+
+  // Объединить массивы (flatten): [a, b] + [c, d] → [a, b, c, d]
+  // Используй когда каждая итерация возвращает массив элементов.
+  REDUCE_OPERATION_FLATTEN = 2;
+
+  // Объединить объекты (shallow): {a:1} + {b:2} → {a:1, b:2}
+  // Используй для сбора key-value пар.
+  REDUCE_OPERATION_MERGE = 3;
+
+  // Глубокое объединение объектов (recursive).
+  // Используй для сложных вложенных структур.
+  REDUCE_OPERATION_DEEP_MERGE = 4;
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                            BREAK NODE                                         ║
+// ║                                                                                ║
+// ║  BreakNode позволяет выйти из текущего цикла досрочно.                        ║
+// ║  Аналог оператора `break` в языках программирования.                          ║
+// ║                                                                                ║
+// ║  Пример использования:                                                        ║
+// ║  • Найден нужный результат — прекратить поиск                                 ║
+// ║  • Достигнут лимит — выйти из цикла                                           ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// BreakConfig — выход из текущего цикла.
+//
+// Пример YAML:
+// ```yaml
+// found_result:
+//   break:
+//     condition:
+//       variable: "result_quality"
+//       operator: CONDITION_OPERATOR_GREATER_THAN_OR_EQUALS
+//       value: "0.9"
+// ```
+message BreakConfig {
+  // Опционально: условие для break.
+  // Если не указано — break выполняется безусловно.
+  // Если указано — break только когда условие true.
+  Condition condition = 1;
+}
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                         SET VARIABLE NODE                                     ║
+// ║                                                                                ║
+// ║  SetVariableNode позволяет установить одну или несколько переменных           ║
+// ║  без вызова LLM. Поддерживает шаблоны и JSON path.                            ║
+// ║                                                                                ║
+// ║  Пример использования:                                                        ║
+// ║  • Форматирование данных перед передачей в LLM                                ║
+// ║  • Копирование переменных                                                      ║
+// ║  • Условная установка значений                                                ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// SetVariableConfig — установка одной или нескольких переменных.
+//
+// Пример YAML:
+// ```yaml
+// prepare_data:
+//   set_variable:
+//     assignments:
+//       - variable: "formatted_query"
+//         value: "Search for: {{user_query}}"
+//       - variable: "result_count"
+//         value: "{{results.length}}"
+//         condition:
+//           variable: "results"
+//           operator: CONDITION_OPERATOR_IS_NOT_EMPTY
+// ```
+message SetVariableConfig {
+  // Список присваиваний переменных.
+  // Выполняются последовательно в указанном порядке.
+  repeated Assignment assignments = 1;
+}
+
+// Assignment — одно присваивание переменной.
+message Assignment {
+  // Имя переменной для установки.
+  string variable = 1;
+
+  // Значение для установки.
+  // Поддерживает шаблоны {{variable}} и JSON path {{var.field}}, {{arr[0]}}.
+  string value = 2;
+
+  // Опционально: выполнить присваивание только если условие true.
+  // Если не указано — присваивание выполняется всегда.
+  Condition condition = 3;
+}
