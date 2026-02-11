@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package api.workflow.v1;
 
-option go_package = "github.com/sipki-tech/sipki-workflow/api/workflow/v1;pb";
+option go_package = "github.com/sipki-tech/workflow-sdk/go/api/workflow/v1;pb";
 
 // ╔══════════════════════════════════════════════════════════════════════════════╗
 // ║                              WORKFLOW DEFINITION                              ║

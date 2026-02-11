@@ -31,6 +31,7 @@ SDK для построения и выполнения AI workflow — напр
 - [Примеры](#примеры)
 - [Python SDK](#python-sdk)
 - [Proto API Reference](#proto-api-reference)
+- [Структура проекта](#структура-проекта)
 - [Кодогенерация](#кодогенерация)
 - [Поддерживаемые провайдеры](#поддерживаемые-провайдеры)
 
@@ -57,10 +58,10 @@ Sipki Workflow SDK позволяет:
 go get github.com/sipki-tech/workflow-sdk
 ```
 
-Импорт SDK:
+Импорт SDK (fluent builder + gRPC клиент):
 
 ```go
-import sdk "github.com/sipki-tech/workflow-sdk/go/workflow"
+import sdk "github.com/sipki-tech/workflow-sdk/sdk/go"
 ```
 
 Импорт сгенерированных protobuf-типов (при необходимости прямой работы с proto):
@@ -77,16 +78,22 @@ import pb "github.com/sipki-tech/workflow-sdk/go/api/workflow/v1"
 pip install protobuf grpcio googleapis-common-protos
 ```
 
-Импорт (из директории `python/`):
+Импорт SDK (fluent builder + gRPC клиент):
+
+```python
+import sdk.python as sdk
+```
+
+Импорт сгенерированных proto-типов (при необходимости прямой работы с proto):
 
 ```python
 from api.workflow.v1 import workflow_pb2
 from api.workflow.v1 import execution_pb2, execution_pb2_grpc
 ```
 
-**Требования:** Python 3.8+, protobuf >= 6.33, grpcio >= 1.78
+> Директория `python/` должна быть в `PYTHONPATH` для работы импортов proto-кода.
 
-Подробнее о Python SDK — в разделе [Python SDK](#python-sdk).
+**Требования:** Python 3.8+, protobuf >= 6.33, grpcio >= 1.78
 
 ## Быстрый старт
 
@@ -100,7 +107,7 @@ import (
     "fmt"
     "log"
 
-    sdk "github.com/sipki-tech/workflow-sdk/go/workflow"
+    sdk "github.com/sipki-tech/workflow-sdk/sdk/go"
 )
 
 func main() {
@@ -1198,88 +1205,252 @@ wf := sdk.NewWorkflow("summarizer").
 
 ## Python SDK
 
-Сгенерированные protobuf и gRPC модули для Python доступны в директории `python/`.
+Python SDK предоставляет fluent builder API и gRPC-клиент, аналогичные Go SDK.
 
-### Установка зависимостей
+### Установка
 
 ```bash
 pip install protobuf grpcio googleapis-common-protos
 ```
 
-### Импорт
+### Быстрый старт
 
 ```python
-from api.workflow.v1 import workflow_pb2
-from api.workflow.v1 import execution_pb2
-from api.workflow.v1 import execution_pb2_grpc
-from api.workflow.v1 import conversation_pb2
-from api.workflow.v1 import conversation_pb2_grpc
-from api.workflow.v1 import knowledge_pb2
-from api.workflow.v1 import knowledge_pb2_grpc
+import sdk.python as sdk
+
+# 1. Строим workflow
+wf = sdk.NewWorkflow("simple-chat") \
+    .with_name("Simple Chat Agent") \
+    .add_llm("chat", sdk.LLM()
+        .provider("openai").model("gpt-4o")
+        .api_key("{{openai_api_key}}")
+        .system_prompt("You are a helpful assistant.")
+        .user_prompt("{{user_message}}")
+        .output_variable("response").build()) \
+    .add_answer("answer", sdk.Answer("{{response}}")) \
+    .chain("chat", "answer") \
+    .build()
+
+# 2. Выполняем
+with sdk.Client("localhost:9090", auth_token="your-jwt-token", insecure=True) as client:
+    result = client.execute(wf, "Hello!",
+        client_id="user-123",
+        variables={"openai_api_key": "sk-..."})
+    print(result.final_answer)
 ```
 
-### Создание Workflow
+### Построение Workflow
 
 ```python
-from api.workflow.v1 import workflow_pb2
+import sdk.python as sdk
 
-# Создание workflow
-wf = workflow_pb2.Workflow()
-wf.id = "sales-agent"
-wf.name = "Sales Agent"
-
-# Добавление LLM-узла
-node = wf.nodes["classifier"]
-node.id = "classifier"
-node.next_node_ids.append("router")
-node.llm.provider = "openai"
-node.llm.model = "gpt-4o"
-node.llm.api_key = "{{openai_api_key}}"
-node.llm.system_prompt = "Classify intent: buy, support, other"
-node.llm.user_prompt = "{{user_message}}"
-node.llm.output_variable = "intent"
-
-# Добавление Answer-узла
-answer = wf.nodes["response"]
-answer.id = "response"
-answer.answer.content = "{{llm_response}}"
+wf = sdk.NewWorkflow("my-agent") \
+    .with_name("My Agent") \
+    .required_input("api_key", "string") \
+    .optional_input("temp", "number", "0.7") \
+    .add_llm("chat", sdk.LLM().provider("openai").model("gpt-4o")
+        .api_key("{{api_key}}").user_prompt("{{user_message}}")
+        .output_variable("response").build()) \
+    .add_answer("answer", sdk.Answer("{{response}}")) \
+    .chain("chat", "answer") \
+    .build()
 ```
 
-### Выполнение Workflow (gRPC клиент)
+### Условное ветвление (Switch)
 
 ```python
-import grpc
-from api.workflow.v1 import execution_pb2, execution_pb2_grpc
-
-# Подключение к серверу
-channel = grpc.insecure_channel("localhost:9090")
-stub = execution_pb2_grpc.WorkflowExecutionAPIStub(channel)
-
-# Отправка сообщения
-request = execution_pb2.SendMessageRequest()
-request.graph.CopyFrom(wf)
-request.user_message = "Hello, I want to buy something"
-request.client_id = "user-123"
-request.variables["openai_api_key"] = "sk-..."
-request.response_mode = execution_pb2.RESPONSE_MODE_STREAMING
-
-# Потоковое получение событий
-metadata = [("authorization", "Bearer your-jwt-token")]
-for response in stub.SendMessage(request, metadata=metadata):
-    event = response.event
-    if event.HasField("answer_chunk"):
-        print(event.answer_chunk.content, end="")
-    elif event.HasField("node_started"):
-        print(f"\n[{event.node_started.node_id}] started")
-    elif event.HasField("node_failed"):
-        print(f"\nERROR: {event.node_failed.error_message}")
+wf = sdk.NewWorkflow("router") \
+    .add_llm("classify", sdk.LLM()
+        .provider("openai").model("gpt-4o-mini")
+        .api_key("{{key}}")
+        .system_prompt("Classify intent: buy, support, other")
+        .user_prompt("{{user_message}}")
+        .output_variable("intent").build()) \
+    .add_switch("router", sdk.Switch()
+        .case(sdk.When("intent").contains("buy"), "sales")
+        .case(sdk.When("intent").contains("support"), "help")
+        .default("general").build()) \
+    .add_answer("sales", sdk.Answer("I'll help with your purchase!")) \
+    .add_answer("help", sdk.Answer("Connecting you with support.")) \
+    .add_answer("general", sdk.Answer("How can I help?")) \
+    .chain("classify", "router") \
+    .build()
 ```
 
-### Conversation API
+**Комбинирование условий:**
 
 ```python
-import grpc
+# AND — оба условия должны быть истинны
+sdk.When("tier").equals("premium").and_("intent").equals("buy")
+
+# OR — хотя бы одно
+sdk.When("intent").equals("buy").or_("intent").equals("purchase")
+```
+
+### Операторы сравнения (18 штук)
+
+```python
+sdk.When("var").equals("value")         # ==
+sdk.When("var").not_equals("value")     # !=
+sdk.When("var").contains("substr")      # содержит
+sdk.When("var").not_contains("substr")  # не содержит
+sdk.When("var").starts_with("prefix")   # начинается с
+sdk.When("var").ends_with("suffix")     # заканчивается на
+sdk.When("var").matches(r"^\d+$")       # regex
+sdk.When("var").is_empty()              # пустая строка
+sdk.When("var").is_not_empty()          # непустая строка
+sdk.When("var").greater_than("0.8")     # >
+sdk.When("var").less_than("3")          # <
+sdk.When("var").greater_or_equal("0.9") # >=
+sdk.When("var").less_or_equal("100")    # <=
+sdk.When("var").is_true()               # boolean true
+sdk.When("var").is_false()              # boolean false
+sdk.When("var").in_("a", "b", "c")      # входит в список
+sdk.When("var").not_in("x", "y")        # не входит в список
+```
+
+### HTTP-запросы
+
+```python
+# GET
+sdk.GET("https://api.example.com/users/{{user_id}}") \
+    .header("Authorization", "Bearer {{token}}") \
+    .timeout_ms(5000) \
+    .output_variable("user_data").build()
+
+# POST с JSON
+sdk.POST("https://api.example.com/orders") \
+    .header("Authorization", "Bearer {{token}}") \
+    .json_body('{"item": "{{item_id}}", "quantity": 1}') \
+    .output_variable("order_response").build()
+```
+
+### Retrieval (веб-поиск и API)
+
+```python
+# Tavily
+sdk.Tavily("{{tavily_api_key}}") \
+    .query("{{user_message}}").top_k(5) \
+    .output_variable("search_results").build()
+
+# Brave
+sdk.Brave("{{brave_api_key}}") \
+    .query("{{query}}").top_k(3) \
+    .output_variable("results").build()
+
+# API retrieval
+sdk.APIRetrieval("https://api.notion.com/v1/pages/{{page_id}}") \
+    .header("Authorization", "Bearer {{notion_token}}") \
+    .response_path("$.results") \
+    .output_variable("page_data").build()
+
+# С LLM-рефайнером
+sdk.Tavily("{{key}}") \
+    .query("{{query}}").top_k(5) \
+    .with_refiner("openai", "gpt-4o-mini", "{{openai_key}}",
+        "Extract relevant facts from:\n{{context}}") \
+    .output_variable("refined_results").build()
+```
+
+### Циклы (Loop)
+
+```python
+# ForEach — итерация по массиву
+body = sdk.NewWorkflow("body") \
+    .add_llm("proc", sdk.LLM().provider("openai").model("gpt-4o-mini")
+        .api_key("{{key}}").user_prompt("{{item}}")
+        .output_variable("result").build()) \
+    .build()
+
+sdk.ForEach("items", "item") \
+    .max_iterations(100) \
+    .index_variable("i") \
+    .body_graph(body) \
+    .reducer(sdk.Reduce()
+        .init_value("[]")
+        .collect_from("result")
+        .flatten()
+        .skip_if(sdk.When("result").is_empty())
+        .output_variable("all_results").build()) \
+    .build()
+
+# While — повторение до условия
+sdk.While("{{is_done}} == true") \
+    .max_iterations(10) \
+    .body_graph(body) \
+    .build()
+```
+
+### Прочие узлы
+
+```python
+# Summary
+sdk.SummarizeConversation() \
+    .provider("openai").model("gpt-4o-mini").api_key("{{key}}") \
+    .prompt("Summarize key points.") \
+    .output_variable("summary").build()
+
+# Conversation (новый диалог)
+sdk.NewConversation() \
+    .with_variable("summary", "{{previous_summary}}") \
+    .with_variable("user_name", "{{name}}").build()
+
+# Break
+sdk.Break()                                          # безусловный
+sdk.BreakIf(sdk.When("quality").greater_or_equal("0.9"))  # условный
+
+# SetVariable
+sdk.SetVariable() \
+    .set("query", "Search: {{user_message}}") \
+    .set_if("priority", "high", sdk.When("is_vip").is_true()) \
+    .build()
+```
+
+### Клиент
+
+```python
+import sdk.python as sdk
+
+# Создание клиента
+with sdk.Client("localhost:9090", auth_token="jwt-token", insecure=True) as client:
+
+    # Выполнение
+    result = client.execute(wf, "Hello!",
+        client_id="user-123",
+        variables={"openai_api_key": "sk-..."})
+    print(result.final_answer)
+
+    # Потоковое выполнение
+    def on_event(event):
+        if event.type == "answer_chunk":
+            print(event.content, end="")
+        elif event.type == "node_started":
+            print(f"\n[{event.node_id}] started")
+
+    result = client.execute_stream(wf, "Tell me a story", on_event,
+        client_id="user-123",
+        variables={"openai_api_key": "sk-..."})
+
+    # Продолжение диалога
+    result2 = client.execute(wf, "What did you say?",
+        client_id="user-123",
+        conversation_id=result.conversation_id,
+        variables={"openai_api_key": "sk-..."})
+
+    # Валидация
+    validation = client.validate(wf)
+    if not validation.valid:
+        for err in validation.errors:
+            print(f"[{err.node_id}.{err.field}] {err.message}")
+```
+
+### Прямая работа с proto-типами
+
+Для более тонкого контроля можно использовать сгенерированные proto-типы напрямую:
+
+```python
 from api.workflow.v1 import conversation_pb2, conversation_pb2_grpc
+import grpc
 
 channel = grpc.insecure_channel("localhost:9090")
 stub = conversation_pb2_grpc.ConversationAPIStub(channel)
@@ -1287,92 +1458,21 @@ metadata = [("authorization", "Bearer your-jwt-token")]
 
 # Список диалогов
 response = stub.ListConversations(
-    conversation_pb2.ListConversationsRequest(
-        client_id="user-123",
-        limit=10,
-    ),
-    metadata=metadata,
-)
-for conv in response.conversations:
-    print(f"{conv.id}: {conv.workflow_id} ({conv.updated_at})")
+    conversation_pb2.ListConversationsRequest(client_id="user-123", limit=10),
+    metadata=metadata)
 
-# Получение сообщений
-messages = stub.GetMessages(
-    conversation_pb2.GetMessagesRequest(
-        conversation_id="conv-abc-123",
-        limit=20,
-    ),
-    metadata=metadata,
-)
-for msg in messages.messages:
-    print(f"[{msg.role}] {msg.content}")
-```
-
-### Knowledge Base API
-
-```python
-import grpc
+# Knowledge Base API
 from api.workflow.v1 import knowledge_pb2, knowledge_pb2_grpc
+kb_stub = knowledge_pb2_grpc.KnowledgeBaseAPIStub(channel)
 
-channel = grpc.insecure_channel("localhost:9090")
-stub = knowledge_pb2_grpc.KnowledgeBaseAPIStub(channel)
-metadata = [("authorization", "Bearer your-jwt-token")]
-
-# Создание базы знаний
-kb = stub.CreateKnowledgeBase(
-    knowledge_pb2.CreateKnowledgeBaseRequest(
-        name="Product Docs",
-        description="Documentation for our product",
-        embedding_provider="openai",
-        embedding_model="text-embedding-3-small",
-    ),
-    metadata=metadata,
-)
-print(f"Created KB: {kb.id}, dimension: {kb.embedding_dimension}")
-
-# Добавление чанков
-result = stub.AddChunks(
-    knowledge_pb2.AddChunksRequest(
-        knowledge_base_id=kb.id,
-        texts=[
-            "First chunk of documentation...",
-            "Second chunk about features...",
-        ],
-        metadata={"source": "docs", "category": "features"},
-        embedding_api_key="sk-...",
-    ),
-    metadata=metadata,
-)
-print(f"Added {result.chunks_added} chunks")
-
-# Семантический поиск
-search_result = stub.Search(
+search_result = kb_stub.Search(
     knowledge_pb2.SearchRequest(
-        knowledge_base_id=kb.id,
-        query="How to configure authentication?",
+        knowledge_base_id="kb-123",
+        query="How to configure auth?",
         mode=knowledge_pb2.SEARCH_MODE_HYBRID,
-        similarity_threshold=0.7,
         top_k=5,
-        embedding_api_key="sk-...",
-    ),
-    metadata=metadata,
-)
-for r in search_result.results:
-    print(f"[{r.score:.2f}] {r.content[:100]}...")
-```
-
-### Валидация Workflow
-
-```python
-request = execution_pb2.ValidateWorkflowRequest()
-request.graph.CopyFrom(wf)
-
-result = stub.ValidateWorkflow(request, metadata=metadata)
-if result.valid:
-    print("Workflow is valid!")
-else:
-    for err in result.errors:
-        print(f"[{err.node_id}.{err.field}] {err.message}")
+        embedding_api_key="sk-..."),
+    metadata=metadata)
 ```
 
 ## Proto API Reference
@@ -1414,9 +1514,52 @@ else:
 | `ProcessDocument` | `POST /workflow/api/v1/kb/{id}/process` | Обработать документ |
 | `Search` | `POST /workflow/api/v1/kb/{id}/search` | Семантический поиск |
 
+## Структура проекта
+
+```
+workflow-sdk/
+├── api/workflow/v1/               # Proto-определения (исходники)
+│   ├── workflow.proto             # Определение workflow и 10 типов узлов
+│   ├── execution.proto            # API выполнения (SendMessage, ValidateWorkflow)
+│   ├── conversation.proto         # API диалогов (CRUD + сообщения + переменные)
+│   └── knowledge.proto            # API баз знаний (CRUD + чанки + поиск)
+│
+├── go/api/workflow/v1/            # Сгенерированный Go-код (EasyP)
+│   ├── *.pb.go                    # Protobuf-сообщения
+│   ├── *.pb.validate.go           # Валидация
+│   ├── *.pb.gw.go                 # gRPC-Gateway (REST)
+│   └── *_grpc.pb.go               # gRPC-сервисы
+│
+├── python/api/workflow/v1/        # Сгенерированный Python-код (EasyP)
+│   ├── *_pb2.py                   # Protobuf-сообщения
+│   └── *_pb2_grpc.py              # gRPC-сервисы
+│
+├── sdk/go/                        # Go SDK — высокоуровневая обёртка
+│   ├── sdk.go                     # Типы данных + WorkflowBuilder (fluent API)
+│   ├── builders.go                # Билдеры для всех 10 типов узлов
+│   ├── client.go                  # gRPC-клиент (Execute, ExecuteStream, Validate)
+│   ├── doc.go                     # Документация пакета
+│   └── *_test.go                  # Тесты
+│
+├── sdk/python/                    # Python SDK — высокоуровневая обёртка
+│   ├── types.py                   # Enums + dataclasses
+│   ├── builders.py                # Билдеры для всех 10 типов узлов
+│   ├── workflow.py                # WorkflowBuilder (fluent API)
+│   ├── client.py                  # gRPC-клиент (execute, execute_stream, validate)
+│   └── converters.py              # SDK типы → proto типы
+│
+├── easyp.yaml                     # Конфигурация кодогенерации
+├── go.mod                         # Go-модуль
+└── README.md
+```
+
+**Два уровня API:**
+- **Сгенерированный код** (`go/api/`, `python/api/`) — низкоуровневые proto/gRPC типы, сгенерированные EasyP из proto-файлов. Можно использовать напрямую для максимального контроля.
+- **SDK обёртки** (`sdk/go/`, `sdk/python/`) — высокоуровневый fluent builder API. Предоставляет `NewWorkflow().AddLLM().Chain().Build()` и gRPC-клиент с `Execute()`, `ExecuteStream()`, `Validate()`.
+
 ## Кодогенерация
 
-Проект использует [EasyP](https://easyp.tech) для генерации Go-кода из proto-файлов.
+Проект использует [EasyP](https://easyp.tech) для генерации Go и Python кода из proto-файлов.
 
 ### Конфигурация
 
@@ -1452,24 +1595,6 @@ lint:
     - DEFAULT
   service_suffix: API
   enum_zero_value_suffix: NONE
-```
-
-### Proto-файлы и сгенерированный код
-
-```
-api/workflow/v1/               # Proto-определения
-├── workflow.proto             # Определение workflow и 10 типов узлов
-├── execution.proto            # API выполнения (SendMessage, ValidateWorkflow)
-├── conversation.proto         # API диалогов (CRUD + сообщения + переменные)
-└── knowledge.proto            # API баз знаний (CRUD + чанки + поиск)
-
-go/api/workflow/v1/            # Сгенерированный Go-код
-├── *.pb.go                    # Protobuf-сообщения
-└── *_grpc.pb.go               # gRPC-сервисы
-
-python/api/workflow/v1/        # Сгенерированный Python-код
-├── *_pb2.py                   # Protobuf-сообщения
-└── *_pb2_grpc.py              # gRPC-сервисы
 ```
 
 ## Поддерживаемые провайдеры
